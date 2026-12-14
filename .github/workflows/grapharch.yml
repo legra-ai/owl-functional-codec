@@ -1,0 +1,60 @@
+name: GraphArch
+
+on:
+  schedule:
+    - cron: '36 7 * * *'
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: grapharch-documentation-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  documentation:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check the Pages publication contract
+        run: python3 scripts/test_grapharch_pages.py
+      - name: Install GraphArch
+        id: grapharch
+        uses: EKGF/grapharch/.github/actions/grapharch@latest
+        with:
+          mode: install
+      - name: Build the documentation site
+        env:
+          GRAPHARCH: ${{ steps.grapharch.outputs.binary-path }}
+          GRAPHARCH_SOURCE: "."
+        run: |
+          "$GRAPHARCH" build --offline --output "$RUNNER_TEMP/grapharch-output" -- "$GRAPHARCH_SOURCE" || exit $?
+          test -f "$RUNNER_TEMP/grapharch-output/site/index.html"
+      - name: Upload GitHub Pages artifact
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: ${{ runner.temp }}/grapharch-output/site
+
+  deploy:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: documentation
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+      - name: Deploy the documentation site
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
