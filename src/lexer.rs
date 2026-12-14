@@ -1,0 +1,123 @@
+use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
+
+use crate::ReadError;
+
+#[derive(PartialEq, Eq)]
+pub(super) enum Token {
+    Open,
+    Close,
+    Equals,
+    FullIri(String),
+    Word(String),
+}
+
+pub(super) struct Lexer<R> {
+    source: BufReader<R>,
+    limit: usize,
+}
+
+impl<R: AsyncRead + Unpin> Lexer<R> {
+    pub(super) fn new(source: R, buffer: usize, limit: usize) -> Self {
+        Self {
+            source: BufReader::with_capacity(buffer, source),
+            limit,
+        }
+    }
+
+    async fn peek(&mut self) -> Result<Option<u8>, ReadError> {
+        Ok(self
+            .source
+            .fill_buf()
+            .await
+            .map_err(ReadError::Io)?
+            .first()
+            .copied())
+    }
+
+    fn advance(&mut self) {
+        self.source.consume(1);
+    }
+
+    fn extend(&mut self, bytes: &mut Vec<u8>, byte: u8) -> Result<(), ReadError> {
+        if bytes.len() == self.limit {
+            return Err(ReadError::TokenLimit { limit: self.limit });
+        }
+        bytes.push(byte);
+        self.advance();
+        Ok(())
+    }
+
+    pub(super) async fn next(&mut self) -> Result<Option<Token>, ReadError> {
+        loop {
+            let Some(byte) = self.peek().await? else {
+                return Ok(None);
+            };
+            match byte {
+                b' ' | b'\t' | b'\r' | b'\n' => self.advance(),
+                b'#' => {
+                    let mut comment = Vec::new();
+                    while let Some(byte) = self.peek().await? {
+                        if matches!(byte, b'\r' | b'\n') {
+                            break;
+                        }
+                        self.extend(&mut comment, byte)?;
+                    }
+                    std::str::from_utf8(&comment)
+                        .map_err(|_| ReadError::Syntax("UTF-8 comment"))?;
+                }
+                b'(' | b')' | b'=' => {
+                    self.advance();
+                    return Ok(Some(match byte {
+                        b'(' => Token::Open,
+                        b')' => Token::Close,
+                        _ => Token::Equals,
+                    }));
+                }
+                b'<' => {
+                    self.advance();
+                    let mut iri = Vec::new();
+                    loop {
+                        match self.peek().await? {
+                            Some(b'>') => {
+                                self.advance();
+                                let iri = String::from_utf8(iri)
+                                    .map_err(|_| ReadError::Syntax("UTF-8 IRI"))?;
+                                return Ok(Some(Token::FullIri(iri)));
+                            }
+                            Some(byte) => self.extend(&mut iri, byte)?,
+                            None => return Err(ReadError::Syntax("closing IRI bracket")),
+                        }
+                    }
+                }
+                b'"' => return Err(ReadError::Unsupported("quoted string".into())),
+                b'>' | b'@' | b'^' => return Err(ReadError::Syntax("Functional-Style token")),
+                _ => {
+                    let mut word = Vec::new();
+                    while let Some(byte) = self.peek().await? {
+                        if matches!(
+                            byte,
+                            b' ' | b'\t'
+                                | b'\r'
+                                | b'\n'
+                                | b'#'
+                                | b'('
+                                | b')'
+                                | b'='
+                                | b'<'
+                                | b'>'
+                                | b'@'
+                                | b'^'
+                                | b'"'
+                        ) {
+                            break;
+                        }
+                        self.extend(&mut word, byte)?;
+                    }
+                    let word =
+                        String::from_utf8(word).map_err(|_| ReadError::Syntax("UTF-8 name"))?;
+                    return Ok(Some(Token::Word(word)));
+                }
+            }
+        }
+    }
+}

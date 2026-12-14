@@ -1,8 +1,24 @@
 # owl-functional-codec
 
-Planned Rust reader and writer for OWL 2 Functional-Style Syntax.
+Rust reader for a subset of OWL 2 Functional-Style Syntax.
 
-Development is at the repository setup stage. The goal is a reusable codec with explicit resource limits and documented streaming behavior.
+`FunctionalReader` pulls UTF-8 document events from a Tokio reader. The first
+slice handles prefix declarations, named or anonymous ontology headers,
+version IRIs, import declarations, all six entity declaration forms, and
+unannotated `SubClassOf` between named classes. It returns ontology IDs and
+axioms from `owl-structural-model` and leaves import retrieval to the caller.
+
+The reader bounds input read-ahead to 8 KiB, with caller limits for tokens,
+comments, expanded IRIs, and retained prefix count. Errors and cancelled
+reads stop the reader. To accept a complete document, require the `End`
+event, which verifies that the closing ontology parenthesis is followed only
+by whitespace or comments and EOF.
+
+This slice follows the [2012 OWL 2 grammar](https://www.w3.org/TR/2012/REC-owl2-syntax-20121211/#Functional-Style_Syntax)
+and its [SPARQL 1.0 abbreviated IRI grammar](https://www.w3.org/TR/2008/REC-rdf-sparql-query-20080115/#rPNAME_LN).
+Other productions, including annotations and complex class expressions,
+remain unsupported. Structural validation beyond the supported grammar and
+document writing are future slices.
 
 ## Standards and conformance targets
 
