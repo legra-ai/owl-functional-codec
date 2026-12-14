@@ -1,0 +1,340 @@
+//! Pull-based reader for a subset of OWL 2 Functional-Style Syntax.
+
+mod lexer;
+
+use std::{collections::BTreeMap, fmt, io, num::NonZeroUsize};
+
+use iri_rfc3987::Iri;
+use owl_structural_model::{Axiom, ClassExpression, Entity, EntityKind, OntologyId};
+use rdf_winnow::pn::{is_pn_chars, is_pn_chars_base, is_pn_chars_u};
+use tokio::io::AsyncRead;
+
+use lexer::{Lexer, Token};
+
+/// Document resource limits. The token limit also bounds comments and expanded IRIs.
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    pub token_bytes: NonZeroUsize,
+    pub prefixes: usize,
+}
+
+/// A document event. Exhaust the reader and require `End` before accepting
+/// a complete ontology. Earlier events can precede an error.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Event {
+    Prefix {
+        name: String,
+        namespace: Iri<String>,
+    },
+    Ontology(OntologyId),
+    Import(Iri<String>),
+    Axiom(Box<Axiom>),
+    End,
+}
+
+/// A syntax, capability, resource, or source error.
+#[derive(Debug)]
+pub enum ReadError {
+    Io(io::Error),
+    Syntax(&'static str),
+    Unsupported(String),
+    TokenLimit { limit: usize },
+    PrefixLimit { limit: usize },
+    PrefixDeclaration,
+    UnknownPrefix(String),
+    Stopped,
+}
+
+impl fmt::Display for ReadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io(error) => write!(f, "Functional-Style input failed: {error}"),
+            Self::Syntax(expected) => write!(f, "expected {expected}"),
+            Self::Unsupported(production) => {
+                write!(f, "unsupported Functional-Style construct {production:?}")
+            }
+            Self::TokenLimit { limit } => write!(f, "token exceeds {limit} bytes"),
+            Self::PrefixLimit { limit } => {
+                write!(f, "document exceeds {limit} prefix declarations")
+            }
+            Self::PrefixDeclaration => {
+                f.write_str("invalid, duplicate, or reserved prefix declaration")
+            }
+            Self::UnknownPrefix(prefix) => write!(f, "undeclared prefix {prefix:?}"),
+            Self::Stopped => {
+                f.write_str("reader stopped after an unsuccessful or interrupted event")
+            }
+        }
+    }
+}
+
+impl std::error::Error for ReadError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+#[derive(PartialEq, Eq)]
+enum Stage {
+    Prefixes,
+    Imports,
+    Axioms,
+    Done,
+}
+
+/// A UTF-8 Functional-Style document reader with fixed read-ahead, bounded
+/// tokens, and a bounded prefix table. Cancelling an in-flight call stops
+/// the reader because the call may have consumed part of a production.
+pub struct FunctionalReader<R> {
+    lexer: Lexer<R>,
+    limits: Limits,
+    prefixes: BTreeMap<String, Iri<String>>,
+    lookahead: Option<Token>,
+    stage: Stage,
+    stopped: bool,
+}
+
+impl<R: AsyncRead + Unpin> FunctionalReader<R> {
+    pub const READ_AHEAD_BYTES: usize = 8192;
+
+    pub fn new(source: R, limits: Limits) -> Self {
+        Self {
+            lexer: Lexer::new(source, Self::READ_AHEAD_BYTES, limits.token_bytes.get()),
+            limits,
+            prefixes: BTreeMap::new(),
+            lookahead: None,
+            stage: Stage::Prefixes,
+            stopped: false,
+        }
+    }
+
+    pub async fn next_event(&mut self) -> Result<Option<Event>, ReadError> {
+        if self.stopped {
+            return Err(ReadError::Stopped);
+        }
+        if self.stage == Stage::Done {
+            return Ok(None);
+        }
+        self.stopped = true;
+        let event = self.parse_event().await?;
+        self.stopped = false;
+        Ok(Some(event))
+    }
+
+    async fn parse_event(&mut self) -> Result<Event, ReadError> {
+        let token = match self.lookahead.take() {
+            Some(token) => token,
+            None => self.required("ontology production").await?,
+        };
+        if self.stage == Stage::Prefixes {
+            let Token::Word(keyword) = token else {
+                return Err(ReadError::Syntax("Prefix or Ontology"));
+            };
+            self.expect(Token::Open, "opening parenthesis").await?;
+            return match keyword.as_str() {
+                "Prefix" => self.prefix().await,
+                "Ontology" => self.ontology().await,
+                _ => Err(ReadError::Syntax("Prefix or Ontology")),
+            };
+        }
+        match token {
+            Token::Close => {
+                if self.lexer.next().await?.is_some() {
+                    return Err(ReadError::Syntax("end of document"));
+                }
+                self.stage = Stage::Done;
+                Ok(Event::End)
+            }
+            Token::Word(keyword) => {
+                self.expect(Token::Open, "opening parenthesis").await?;
+                let event = match keyword.as_str() {
+                    "Import" if self.stage == Stage::Imports => {
+                        Event::Import(self.required_iri().await?)
+                    }
+                    "Import" => return Err(ReadError::Syntax("imports before axioms")),
+                    "Declaration" => Event::Axiom(Box::new(self.declaration().await?)),
+                    "SubClassOf" => {
+                        let sub = self.named_expression().await?;
+                        let sup = self.named_expression().await?;
+                        Event::Axiom(Box::new(Axiom::sub_class_of(sub, sup)))
+                    }
+                    _ => return Err(ReadError::Unsupported(keyword)),
+                };
+                self.expect(Token::Close, "closing parenthesis").await?;
+                if matches!(event, Event::Axiom(_)) {
+                    self.stage = Stage::Axioms;
+                }
+                Ok(event)
+            }
+            _ => Err(ReadError::Syntax("import, axiom, or closing parenthesis")),
+        }
+    }
+
+    async fn prefix(&mut self) -> Result<Event, ReadError> {
+        let Token::Word(name) = self.required("prefix name").await? else {
+            return Err(ReadError::PrefixDeclaration);
+        };
+        let name = name.strip_suffix(':').ok_or(ReadError::PrefixDeclaration)?;
+        if !valid_prefix(name)
+            || standard_prefix(name).is_some()
+            || self.prefixes.contains_key(name)
+        {
+            return Err(ReadError::PrefixDeclaration);
+        }
+        if self.prefixes.len() == self.limits.prefixes {
+            return Err(ReadError::PrefixLimit {
+                limit: self.limits.prefixes,
+            });
+        }
+        self.expect(Token::Equals, "prefix equals sign").await?;
+        let Token::FullIri(namespace) = self.required("full namespace IRI").await? else {
+            return Err(ReadError::Syntax("full namespace IRI"));
+        };
+        let namespace = checked_iri(namespace)?;
+        self.expect(Token::Close, "closing prefix parenthesis")
+            .await?;
+        self.prefixes.insert(name.to_owned(), namespace.clone());
+        Ok(Event::Prefix {
+            name: name.to_owned(),
+            namespace,
+        })
+    }
+
+    async fn ontology(&mut self) -> Result<Event, ReadError> {
+        let first = self.required("ontology header or body").await?;
+        let id = if is_iri_token(&first) {
+            let name = self.expand(first)?;
+            let second = self.required("ontology version or body").await?;
+            if is_iri_token(&second) {
+                OntologyId::versioned(name, self.expand(second)?)
+            } else {
+                self.lookahead = Some(second);
+                OntologyId::named(name)
+            }
+        } else {
+            self.lookahead = Some(first);
+            OntologyId::anonymous()
+        };
+        self.stage = Stage::Imports;
+        Ok(Event::Ontology(id))
+    }
+
+    async fn declaration(&mut self) -> Result<Axiom, ReadError> {
+        let Token::Word(kind) = self.required("entity kind").await? else {
+            return Err(ReadError::Syntax("entity kind"));
+        };
+        let kind = match kind.as_str() {
+            "Class" => EntityKind::Class,
+            "Datatype" => EntityKind::Datatype,
+            "ObjectProperty" => EntityKind::ObjectProperty,
+            "DataProperty" => EntityKind::DataProperty,
+            "AnnotationProperty" => EntityKind::AnnotationProperty,
+            "NamedIndividual" => EntityKind::NamedIndividual,
+            "Annotation" => return Err(ReadError::Unsupported(kind)),
+            _ => return Err(ReadError::Syntax("standard entity kind")),
+        };
+        self.expect(Token::Open, "opening entity parenthesis")
+            .await?;
+        let iri = self.required_iri().await?;
+        self.expect(Token::Close, "closing entity parenthesis")
+            .await?;
+        Ok(Axiom::declaration(Entity::new(kind, iri)))
+    }
+
+    async fn named_expression(&mut self) -> Result<ClassExpression, ReadError> {
+        let token = self.required("named class").await?;
+        if let Token::Word(keyword) = &token
+            && !keyword.contains(':')
+        {
+            return Err(ReadError::Unsupported(keyword.clone()));
+        }
+        Ok(ClassExpression::named(self.expand(token)?))
+    }
+
+    async fn required_iri(&mut self) -> Result<Iri<String>, ReadError> {
+        let token = self.required("IRI").await?;
+        self.expand(token)
+    }
+
+    async fn required(&mut self, expected: &'static str) -> Result<Token, ReadError> {
+        self.lexer.next().await?.ok_or(ReadError::Syntax(expected))
+    }
+
+    async fn expect(&mut self, token: Token, expected: &'static str) -> Result<(), ReadError> {
+        if self.required(expected).await? == token {
+            Ok(())
+        } else {
+            Err(ReadError::Syntax(expected))
+        }
+    }
+
+    fn expand(&self, token: Token) -> Result<Iri<String>, ReadError> {
+        match token {
+            Token::FullIri(iri) => checked_iri(iri),
+            Token::Word(name) => {
+                let (prefix, local) = name
+                    .split_once(':')
+                    .ok_or(ReadError::Syntax("abbreviated IRI"))?;
+                if !valid_prefix(prefix) || !valid_local(local) {
+                    return Err(ReadError::Syntax("SPARQL 1.0 abbreviated IRI"));
+                }
+                let namespace = standard_prefix(prefix)
+                    .or_else(|| self.prefixes.get(prefix).map(Iri::as_str))
+                    .ok_or_else(|| ReadError::UnknownPrefix(prefix.to_owned()))?;
+                if local.len()
+                    > self
+                        .limits
+                        .token_bytes
+                        .get()
+                        .saturating_sub(namespace.len())
+                    || namespace.len() > self.limits.token_bytes.get()
+                {
+                    return Err(ReadError::TokenLimit {
+                        limit: self.limits.token_bytes.get(),
+                    });
+                }
+                let mut expanded = String::with_capacity(namespace.len() + local.len());
+                expanded.push_str(namespace);
+                expanded.push_str(local);
+                checked_iri(expanded)
+            }
+            _ => Err(ReadError::Syntax("IRI")),
+        }
+    }
+}
+
+fn is_iri_token(token: &Token) -> bool {
+    matches!(token, Token::FullIri(_)) || matches!(token, Token::Word(word) if word.contains(':'))
+}
+
+fn checked_iri(iri: String) -> Result<Iri<String>, ReadError> {
+    Iri::parse_owned(iri).map_err(|_| ReadError::Syntax("absolute RFC 3987 IRI"))
+}
+
+fn valid_prefix(prefix: &str) -> bool {
+    prefix.is_empty() || valid_name(prefix, is_pn_chars_base)
+}
+
+fn valid_local(local: &str) -> bool {
+    valid_name(local, |ch| is_pn_chars_u(ch) || ch.is_ascii_digit())
+}
+
+fn valid_name(name: &str, valid_start: impl FnOnce(char) -> bool) -> bool {
+    let mut chars = name.chars();
+    chars.next().is_some_and(valid_start)
+        && !name.ends_with('.')
+        && chars.all(|ch| is_pn_chars(ch) || ch == '.')
+}
+
+fn standard_prefix(prefix: &str) -> Option<&'static str> {
+    match prefix {
+        "rdf" => Some("http://www.w3.org/1999/02/22-rdf-syntax-ns#"),
+        "rdfs" => Some("http://www.w3.org/2000/01/rdf-schema#"),
+        "owl" => Some("http://www.w3.org/2002/07/owl#"),
+        "xsd" => Some("http://www.w3.org/2001/XMLSchema#"),
+        _ => None,
+    }
+}
