@@ -1,0 +1,227 @@
+use std::{collections::BTreeSet, fmt, io, num::NonZeroUsize};
+
+use iri_rfc3987::Iri;
+use owl_structural_model::{Axiom, ClassExpression, EntityKind};
+use tokio::io::{AsyncWrite, AsyncWriteExt};
+
+use crate::{Event, Stage, standard_prefix, valid_prefix};
+
+/// Limits on one UTF-8 event and the prefix names retained before the header.
+#[derive(Clone, Copy, Debug)]
+pub struct WriteLimits {
+    /// Maximum encoded bytes per event, including punctuation and newline.
+    pub event_bytes: NonZeroUsize,
+    /// Maximum number of distinct prefix declarations.
+    pub prefixes: usize,
+}
+
+/// An event-order, capability, resource, or sink error.
+#[derive(Debug)]
+pub enum WriteError {
+    Io(io::Error),
+    Order,
+    Unsupported(&'static str),
+    EventLimit { limit: usize },
+    PrefixLimit { limit: usize },
+    PrefixDeclaration,
+    Stopped,
+}
+
+impl fmt::Display for WriteError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io(error) => write!(f, "Functional-Style output failed: {error}"),
+            Self::Order => f.write_str("event is out of Functional-Style document order"),
+            Self::Unsupported(production) => {
+                write!(
+                    f,
+                    "unsupported Functional-Style output construct {production}"
+                )
+            }
+            Self::EventLimit { limit } => write!(f, "encoded event exceeds {limit} bytes"),
+            Self::PrefixLimit { limit } => {
+                write!(f, "document exceeds {limit} prefix declarations")
+            }
+            Self::PrefixDeclaration => {
+                f.write_str("invalid, duplicate, or reserved prefix declaration")
+            }
+            Self::Stopped => {
+                f.write_str("writer stopped after an unsuccessful or interrupted write")
+            }
+        }
+    }
+}
+
+impl std::error::Error for WriteError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+/// Write one UTF-8 ontology document to an asynchronous sink.
+///
+/// The writer validates and bounds an event before awaiting its write. An
+/// output error or an interrupted write stops the writer, since bytes of the
+/// event may already have reached the sink.
+pub struct FunctionalWriter<W> {
+    sink: W,
+    limits: WriteLimits,
+    stage: Stage,
+    prefixes: BTreeSet<String>,
+    stopped: bool,
+}
+
+impl<W: AsyncWrite + Unpin> FunctionalWriter<W> {
+    pub fn new(sink: W, limits: WriteLimits) -> Self {
+        Self {
+            sink,
+            limits,
+            stage: Stage::Prefixes,
+            prefixes: BTreeSet::new(),
+            stopped: false,
+        }
+    }
+
+    /// Write one event. A successful `End` closes the document and flushes the
+    /// sink. Validation errors leave the writer and sink ready for another
+    /// event at the current position.
+    pub async fn write_event(&mut self, event: &Event) -> Result<(), WriteError> {
+        if self.stopped {
+            return Err(WriteError::Stopped);
+        }
+        let mut output = Encoder {
+            bytes: Vec::new(),
+            limit: self.limits.event_bytes.get(),
+        };
+        let next = match (&self.stage, event) {
+            (Stage::Prefixes, Event::Prefix { name, namespace }) => {
+                output.append("Prefix(")?;
+                output.append(name)?;
+                output.append(":=")?;
+                output.iri(namespace)?;
+                output.append(")\n")?;
+                if !valid_prefix(name)
+                    || standard_prefix(name).is_some()
+                    || self.prefixes.contains(name)
+                {
+                    return Err(WriteError::PrefixDeclaration);
+                }
+                if self.prefixes.len() == self.limits.prefixes {
+                    return Err(WriteError::PrefixLimit {
+                        limit: self.limits.prefixes,
+                    });
+                }
+                Stage::Prefixes
+            }
+            (Stage::Prefixes, Event::Ontology(id)) => {
+                output.append("Ontology(")?;
+                if let Some(iri) = id.ontology_iri() {
+                    output.iri(iri)?;
+                }
+                if let Some(version) = id.version_iri() {
+                    output.append(" ")?;
+                    output.iri(version)?;
+                }
+                output.append("\n")?;
+                Stage::Imports
+            }
+            (Stage::Imports, Event::Import(iri)) => {
+                output.append("Import(")?;
+                output.iri(iri)?;
+                output.append(")\n")?;
+                Stage::Imports
+            }
+            (Stage::Imports | Stage::Axioms, Event::Axiom(axiom)) => {
+                output.axiom(axiom)?;
+                Stage::Axioms
+            }
+            (Stage::Imports | Stage::Axioms, Event::End) => {
+                output.append(")\n")?;
+                Stage::Done
+            }
+            _ => return Err(WriteError::Order),
+        };
+        self.stopped = true;
+        self.sink
+            .write_all(&output.bytes)
+            .await
+            .map_err(WriteError::Io)?;
+        if next == Stage::Done {
+            self.sink.flush().await.map_err(WriteError::Io)?;
+        }
+        match event {
+            Event::Prefix { name, .. } => {
+                self.prefixes.insert(name.clone());
+            }
+            Event::Ontology(_) => self.prefixes.clear(),
+            _ => {}
+        }
+        self.stage = next;
+        self.stopped = false;
+        Ok(())
+    }
+
+    /// Recover the sink. This does not complete or flush the document.
+    pub fn into_inner(self) -> W {
+        self.sink
+    }
+}
+
+struct Encoder {
+    bytes: Vec<u8>,
+    limit: usize,
+}
+
+impl Encoder {
+    fn append(&mut self, text: &str) -> Result<(), WriteError> {
+        if text.len() > self.limit - self.bytes.len() {
+            return Err(WriteError::EventLimit { limit: self.limit });
+        }
+        self.bytes.extend_from_slice(text.as_bytes());
+        Ok(())
+    }
+
+    fn iri(&mut self, iri: &Iri<String>) -> Result<(), WriteError> {
+        self.append("<")?;
+        self.append(iri.as_str())?;
+        self.append(">")
+    }
+
+    fn axiom(&mut self, axiom: &Axiom) -> Result<(), WriteError> {
+        if !axiom.annotations().is_empty() {
+            return Err(WriteError::Unsupported("axiom annotations"));
+        }
+        match axiom {
+            Axiom::Declaration { entity, .. } => {
+                self.append("Declaration(")?;
+                self.append(match entity.kind() {
+                    EntityKind::Class => "Class",
+                    EntityKind::Datatype => "Datatype",
+                    EntityKind::ObjectProperty => "ObjectProperty",
+                    EntityKind::DataProperty => "DataProperty",
+                    EntityKind::AnnotationProperty => "AnnotationProperty",
+                    EntityKind::NamedIndividual => "NamedIndividual",
+                })?;
+                self.append("(")?;
+                self.iri(entity.iri())?;
+                self.append("))\n")
+            }
+            Axiom::SubClassOf {
+                sub_class: ClassExpression::Named(sub),
+                super_class: ClassExpression::Named(sup),
+                ..
+            } => {
+                self.append("SubClassOf(")?;
+                self.iri(sub)?;
+                self.append(" ")?;
+                self.iri(sup)?;
+                self.append(")\n")
+            }
+            Axiom::SubClassOf { .. } => Err(WriteError::Unsupported("complex class expression")),
+            _ => Err(WriteError::Unsupported("axiom type")),
+        }
+    }
+}

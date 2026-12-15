@@ -1,6 +1,6 @@
 # owl-functional-codec
 
-Rust reader for a subset of OWL 2 Functional-Style Syntax.
+Rust reader and writer for a subset of OWL 2 Functional-Style Syntax.
 
 `FunctionalReader` pulls UTF-8 document events from a Tokio reader. The first
 slice handles prefix declarations, named or anonymous ontology headers,
@@ -17,8 +17,16 @@ by whitespace or comments and EOF.
 This slice follows the [2012 OWL 2 grammar](https://www.w3.org/TR/2012/REC-owl2-syntax-20121211/#Functional-Style_Syntax)
 and its [SPARQL 1.0 abbreviated IRI grammar](https://www.w3.org/TR/2008/REC-rdf-sparql-query-20080115/#rPNAME_LN).
 Other productions, including annotations and complex class expressions,
-remain unsupported. Structural validation beyond the supported grammar and
-document writing are future slices.
+remain unsupported. Structural validation beyond the supported grammar is a
+future slice.
+
+`FunctionalWriter` accepts the same events, emits absolute IRIs, and writes
+all six declaration forms and unannotated named-class `SubClassOf` axioms.
+It buffers one bounded UTF-8 event and awaits the Tokio sink before accepting
+another. Prefixes must precede the ontology header, and imports must precede
+axioms. A successful `End` closes the document and flushes the sink. Output
+errors and interrupted writes stop the writer and may leave a partial event.
+Validation failures are reported before writing any bytes for that event.
 
 ## Standards and conformance targets
 
