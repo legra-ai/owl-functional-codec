@@ -236,8 +236,16 @@ impl Encoder {
                 super_property: sup,
                 ..
             } => self.property_axiom("SubObjectPropertyOf", [sub, sup]),
-            Axiom::SubObjectPropertyOf { .. } => {
-                Err(WriteError::Unsupported("object property chain"))
+            Axiom::SubObjectPropertyOf {
+                sub_property: SubObjectPropertyExpression::Chain(chain),
+                super_property,
+                ..
+            } => {
+                self.append("SubObjectPropertyOf(ObjectPropertyChain(")?;
+                self.property_operands(chain.as_slice())?;
+                self.append(") ")?;
+                self.object_property(super_property)?;
+                self.append(")\n")
             }
             Axiom::InverseObjectProperties { properties, .. } => {
                 self.property_axiom("InverseObjectProperties", properties.as_slice())
@@ -262,20 +270,32 @@ impl Encoder {
     ) -> Result<(), WriteError> {
         self.append(keyword)?;
         self.append("(")?;
+        self.property_operands(properties)?;
+        self.append(")\n")
+    }
+
+    fn property_operands<'a>(
+        &mut self,
+        properties: impl IntoIterator<Item = &'a ObjectPropertyExpression>,
+    ) -> Result<(), WriteError> {
         for (index, property) in properties.into_iter().enumerate() {
             if index != 0 {
                 self.append(" ")?;
             }
-            match property {
-                ObjectPropertyExpression::Named(iri) => self.iri(iri)?,
-                ObjectPropertyExpression::InverseOf(iri) => {
-                    self.append("ObjectInverseOf(")?;
-                    self.iri(iri)?;
-                    self.append(")")?;
-                }
+            self.object_property(property)?;
+        }
+        Ok(())
+    }
+
+    fn object_property(&mut self, property: &ObjectPropertyExpression) -> Result<(), WriteError> {
+        match property {
+            ObjectPropertyExpression::Named(iri) => self.iri(iri),
+            ObjectPropertyExpression::InverseOf(iri) => {
+                self.append("ObjectInverseOf(")?;
+                self.iri(iri)?;
+                self.append(")")
             }
         }
-        self.append(")\n")
     }
 
     fn class_list(

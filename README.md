@@ -9,8 +9,10 @@ unannotated `SubClassOf`, `EquivalentClasses`, `DisjointClasses`, and
 `DisjointUnion` on named classes. It also supports all seven unary
 object-property characteristic axioms, including a named property or
 an `ObjectInverseOf` expression. `SubObjectPropertyOf` and
-`InverseObjectProperties` support those same operands. Property chains
-remain unsupported. It returns ontology IDs and
+`InverseObjectProperties` support those same operands. `SubObjectPropertyOf` also accepts ordered
+`ObjectPropertyChain` operands with named or inverse members. Reading a chain
+defaults to at most 1024 members, configurable with
+`with_property_chain_limit`. It returns ontology IDs and
 axioms from `owl-structural-model` and leaves import retrieval to the caller.
 
 The reader bounds input read-ahead to 8 KiB, with caller limits for tokens,

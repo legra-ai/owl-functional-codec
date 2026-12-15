@@ -9,8 +9,8 @@ use std::{collections::BTreeMap, fmt, io, num::NonZeroUsize};
 
 use iri_rfc3987::Iri;
 use owl_structural_model::{
-    Axiom, AxiomAnnotations, ClassExpression, Entity, EntityKind, ObjectPropertyExpression,
-    OntologyId, SubObjectPropertyExpression, UnorderedPair,
+    Axiom, AxiomAnnotations, ClassExpression, Entity, EntityKind, ObjectPropertyChain,
+    ObjectPropertyExpression, OntologyId, SubObjectPropertyExpression, UnorderedPair,
 };
 use rdf_winnow::pn::{is_pn_chars, is_pn_chars_base, is_pn_chars_u};
 use tokio::io::AsyncRead;
@@ -47,6 +47,7 @@ pub enum ReadError {
     TokenLimit { limit: usize },
     PrefixLimit { limit: usize },
     ClassOperandLimit { limit: usize },
+    PropertyChainLimit { limit: usize },
     PrefixDeclaration,
     UnknownPrefix(String),
     Stopped,
@@ -66,6 +67,9 @@ impl fmt::Display for ReadError {
             }
             Self::ClassOperandLimit { limit } => {
                 write!(f, "class axiom exceeds {limit} list operands")
+            }
+            Self::PropertyChainLimit { limit } => {
+                write!(f, "object property chain exceeds {limit} members")
             }
             Self::PrefixDeclaration => {
                 f.write_str("invalid, duplicate, or reserved prefix declaration")
@@ -102,6 +106,7 @@ pub struct FunctionalReader<R> {
     lexer: Lexer<R>,
     limits: Limits,
     class_operand_limit: usize,
+    property_chain_limit: usize,
     prefixes: BTreeMap<String, Iri<String>>,
     lookahead: Option<Token>,
     stage: Stage,
@@ -116,6 +121,7 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
             lexer: Lexer::new(source, Self::READ_AHEAD_BYTES, limits.token_bytes.get()),
             limits,
             class_operand_limit: 1024,
+            property_chain_limit: 1024,
             prefixes: BTreeMap::new(),
             lookahead: None,
             stage: Stage::Prefixes,
@@ -127,6 +133,13 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
     /// The default is 1024. The distinguished DisjointUnion class is separate.
     pub fn with_class_operand_limit(mut self, limit: NonZeroUsize) -> Self {
         self.class_operand_limit = limit.get();
+        self
+    }
+
+    /// Set the maximum number of members in one object property chain.
+    /// The default is 1024.
+    pub fn with_property_chain_limit(mut self, limit: NonZeroUsize) -> Self {
+        self.property_chain_limit = limit.get();
         self
     }
 
@@ -182,16 +195,16 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
                     }
                     "SubObjectPropertyOf" => {
                         let token = self.required("subproperty expression").await?;
-                        if matches!(&token, Token::Word(keyword) if keyword == "ObjectPropertyChain")
+                        let sub = if matches!(&token, Token::Word(keyword) if keyword == "ObjectPropertyChain")
                         {
-                            return Err(ReadError::Unsupported("ObjectPropertyChain".into()));
-                        }
-                        let sub = self.expand_property_expression(token).await?;
+                            SubObjectPropertyExpression::Chain(self.property_chain().await?)
+                        } else {
+                            SubObjectPropertyExpression::Property(
+                                self.expand_property_expression(token).await?,
+                            )
+                        };
                         let sup = self.object_property_expression().await?;
-                        Event::Axiom(Box::new(Axiom::sub_object_property_of(
-                            SubObjectPropertyExpression::Property(sub),
-                            sup,
-                        )))
+                        Event::Axiom(Box::new(Axiom::sub_object_property_of(sub, sup)))
                     }
                     "InverseObjectProperties" => {
                         let first = self.object_property_expression().await?;
@@ -291,6 +304,28 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
         self.expect(Token::Close, "closing entity parenthesis")
             .await?;
         Ok(Axiom::declaration(Entity::new(kind, iri)))
+    }
+
+    async fn property_chain(&mut self) -> Result<ObjectPropertyChain, ReadError> {
+        self.expect(Token::Open, "opening object property chain parenthesis")
+            .await?;
+        let mut members = Vec::new();
+        loop {
+            let token = self
+                .required("object property chain member or closing parenthesis")
+                .await?;
+            if token == Token::Close {
+                break;
+            }
+            if members.len() == self.property_chain_limit {
+                return Err(ReadError::PropertyChainLimit {
+                    limit: self.property_chain_limit,
+                });
+            }
+            members.push(self.expand_property_expression(token).await?);
+        }
+        ObjectPropertyChain::try_new(members)
+            .map_err(|_| ReadError::Syntax("at least two object property chain members"))
     }
 
     async fn object_property_expression(&mut self) -> Result<ObjectPropertyExpression, ReadError> {
