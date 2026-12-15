@@ -12,7 +12,8 @@ an `ObjectInverseOf` expression. `SubObjectPropertyOf` and
 `InverseObjectProperties` support those same operands. `SubObjectPropertyOf` also accepts ordered
 `ObjectPropertyChain` operands with named or inverse members. Reading a chain
 defaults to at most 1024 members, configurable with
-`with_property_chain_limit`. It returns ontology IDs and
+`with_property_chain_limit`. The two object property domain and range
+axioms accept a named or inverse property and a named class. It returns ontology IDs and
 axioms from `owl-structural-model` and leaves import retrieval to the caller.
 
 The reader bounds input read-ahead to 8 KiB, with caller limits for tokens,

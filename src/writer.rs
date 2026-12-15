@@ -250,6 +250,27 @@ impl Encoder {
             Axiom::InverseObjectProperties { properties, .. } => {
                 self.property_axiom("InverseObjectProperties", properties.as_slice())
             }
+            Axiom::ObjectPropertyDomain {
+                property,
+                domain: ClassExpression::Named(class),
+                ..
+            }
+            | Axiom::ObjectPropertyRange {
+                property,
+                range: ClassExpression::Named(class),
+                ..
+            } => {
+                let keyword = axiom.kind().functional_syntax_production();
+                self.append(keyword)?;
+                self.append("(")?;
+                self.object_property(property)?;
+                self.append(" ")?;
+                self.iri(class)?;
+                self.append(")\n")
+            }
+            Axiom::ObjectPropertyDomain { .. } | Axiom::ObjectPropertyRange { .. } => {
+                Err(WriteError::Unsupported("complex class expression"))
+            }
             Axiom::FunctionalObjectProperty { property, .. }
             | Axiom::InverseFunctionalObjectProperty { property, .. }
             | Axiom::ReflexiveObjectProperty { property, .. }

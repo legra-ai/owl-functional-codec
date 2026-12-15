@@ -214,6 +214,25 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
                             annotations: AxiomAnnotations::empty(),
                         }))
                     }
+                    "ObjectPropertyDomain" | "ObjectPropertyRange" => {
+                        let property = self.object_property_expression().await?;
+                        let class = self.named_expression().await?;
+                        let annotations = AxiomAnnotations::empty();
+                        let axiom = if keyword == "ObjectPropertyDomain" {
+                            Axiom::ObjectPropertyDomain {
+                                property,
+                                domain: class,
+                                annotations,
+                            }
+                        } else {
+                            Axiom::ObjectPropertyRange {
+                                property,
+                                range: class,
+                                annotations,
+                            }
+                        };
+                        Event::Axiom(Box::new(axiom))
+                    }
                     "EquivalentClasses" | "DisjointClasses" | "DisjointUnion" => {
                         let axiom = self.nary_class_axiom(&keyword).await?;
                         self.stage = Stage::Axioms;
