@@ -5,11 +5,16 @@ Rust reader and writer for a subset of OWL 2 Functional-Style Syntax.
 `FunctionalReader` pulls UTF-8 document events from a Tokio reader. The first
 slice handles prefix declarations, named or anonymous ontology headers,
 version IRIs, import declarations, all six entity declaration forms, and
-unannotated `SubClassOf` between named classes. It returns ontology IDs and
+unannotated `SubClassOf`, `EquivalentClasses`, `DisjointClasses`, and
+`DisjointUnion` on named classes. It returns ontology IDs and
 axioms from `owl-structural-model` and leaves import retrieval to the caller.
 
 The reader bounds input read-ahead to 8 KiB, with caller limits for tokens,
-comments, expanded IRIs, and retained prefix count. Errors and cancelled
+comments, expanded IRIs, and retained prefix count. A class axiom list is
+limited to 1024 operands by default, configurable with
+`FunctionalReader::with_class_operand_limit`. A class axiom list is
+limited to 1024 operands by default, configurable with
+\`FunctionalReader::with_class_operand_limit\`. Errors and cancelled
 reads stop the reader. To accept a complete document, require the `End`
 event, which verifies that the closing ontology parenthesis is followed only
 by whitespace or comments and EOF.
@@ -21,7 +26,8 @@ remain unsupported. Structural validation beyond the supported grammar is a
 future slice.
 
 `FunctionalWriter` accepts the same events, emits absolute IRIs, and writes
-all six declaration forms and unannotated named-class `SubClassOf` axioms.
+all six declaration forms and the reader's named-class axioms, preserving
+the source order and repeated list operands in the shared model.
 It buffers one bounded UTF-8 event and awaits the Tokio sink before accepting
 another. Prefixes must precede the ontology header, and imports must precede
 axioms. A successful `End` closes the document and flushes the sink. Output

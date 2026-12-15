@@ -43,6 +43,7 @@ pub enum ReadError {
     Unsupported(String),
     TokenLimit { limit: usize },
     PrefixLimit { limit: usize },
+    ClassOperandLimit { limit: usize },
     PrefixDeclaration,
     UnknownPrefix(String),
     Stopped,
@@ -59,6 +60,9 @@ impl fmt::Display for ReadError {
             Self::TokenLimit { limit } => write!(f, "token exceeds {limit} bytes"),
             Self::PrefixLimit { limit } => {
                 write!(f, "document exceeds {limit} prefix declarations")
+            }
+            Self::ClassOperandLimit { limit } => {
+                write!(f, "class axiom exceeds {limit} list operands")
             }
             Self::PrefixDeclaration => {
                 f.write_str("invalid, duplicate, or reserved prefix declaration")
@@ -94,6 +98,7 @@ enum Stage {
 pub struct FunctionalReader<R> {
     lexer: Lexer<R>,
     limits: Limits,
+    class_operand_limit: usize,
     prefixes: BTreeMap<String, Iri<String>>,
     lookahead: Option<Token>,
     stage: Stage,
@@ -107,11 +112,19 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
         Self {
             lexer: Lexer::new(source, Self::READ_AHEAD_BYTES, limits.token_bytes.get()),
             limits,
+            class_operand_limit: 1024,
             prefixes: BTreeMap::new(),
             lookahead: None,
             stage: Stage::Prefixes,
             stopped: false,
         }
+    }
+
+    /// Set the maximum number of list operands in one n-ary class axiom.
+    /// The default is 1024. The distinguished DisjointUnion class is separate.
+    pub fn with_class_operand_limit(mut self, limit: NonZeroUsize) -> Self {
+        self.class_operand_limit = limit.get();
+        self
     }
 
     pub async fn next_event(&mut self) -> Result<Option<Event>, ReadError> {
@@ -163,6 +176,11 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
                         let sub = self.named_expression().await?;
                         let sup = self.named_expression().await?;
                         Event::Axiom(Box::new(Axiom::sub_class_of(sub, sup)))
+                    }
+                    "EquivalentClasses" | "DisjointClasses" | "DisjointUnion" => {
+                        let axiom = self.nary_class_axiom(&keyword).await?;
+                        self.stage = Stage::Axioms;
+                        return Ok(Event::Axiom(Box::new(axiom)));
                     }
                     _ => return Err(ReadError::Unsupported(keyword)),
                 };
@@ -247,8 +265,41 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
         Ok(Axiom::declaration(Entity::new(kind, iri)))
     }
 
+    async fn nary_class_axiom(&mut self, keyword: &str) -> Result<Axiom, ReadError> {
+        let head = if keyword == "DisjointUnion" {
+            Some(self.required_iri().await?)
+        } else {
+            None
+        };
+        let mut classes = Vec::new();
+        loop {
+            let token = self
+                .required("class operand or closing parenthesis")
+                .await?;
+            if token == Token::Close {
+                break;
+            }
+            if classes.len() == self.class_operand_limit {
+                return Err(ReadError::ClassOperandLimit {
+                    limit: self.class_operand_limit,
+                });
+            }
+            classes.push(self.named_class(token)?);
+        }
+        match head {
+            Some(class) => Axiom::disjoint_union(class, classes),
+            None if keyword == "EquivalentClasses" => Axiom::equivalent_classes(classes),
+            None => Axiom::disjoint_classes(classes),
+        }
+        .map_err(|_| ReadError::Syntax("at least two class list operands"))
+    }
+
     async fn named_expression(&mut self) -> Result<ClassExpression, ReadError> {
         let token = self.required("named class").await?;
+        self.named_class(token)
+    }
+
+    fn named_class(&self, token: Token) -> Result<ClassExpression, ReadError> {
         if let Token::Word(keyword) = &token
             && !keyword.contains(':')
         {

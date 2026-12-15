@@ -220,8 +220,40 @@ impl Encoder {
                 self.iri(sup)?;
                 self.append(")\n")
             }
+            Axiom::EquivalentClasses { classes, .. } => {
+                self.class_list("EquivalentClasses", None, classes.as_slice())
+            }
+            Axiom::DisjointClasses { classes, .. } => {
+                self.class_list("DisjointClasses", None, classes.as_slice())
+            }
+            Axiom::DisjointUnion { class, classes, .. } => {
+                self.class_list("DisjointUnion", Some(class), classes.as_slice())
+            }
             Axiom::SubClassOf { .. } => Err(WriteError::Unsupported("complex class expression")),
             _ => Err(WriteError::Unsupported("axiom type")),
         }
+    }
+    fn class_list(
+        &mut self,
+        keyword: &str,
+        head: Option<&Iri<String>>,
+        classes: &[ClassExpression],
+    ) -> Result<(), WriteError> {
+        self.append(keyword)?;
+        self.append("(")?;
+        if let Some(head) = head {
+            self.iri(head)?;
+            self.append(" ")?;
+        }
+        for (index, class) in classes.iter().enumerate() {
+            let ClassExpression::Named(iri) = class else {
+                return Err(WriteError::Unsupported("complex class expression"));
+            };
+            if index != 0 {
+                self.append(" ")?;
+            }
+            self.iri(iri)?;
+        }
+        self.append(")\n")
     }
 }
