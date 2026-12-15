@@ -8,7 +8,9 @@ pub use writer::{FunctionalWriter, WriteError, WriteLimits};
 use std::{collections::BTreeMap, fmt, io, num::NonZeroUsize};
 
 use iri_rfc3987::Iri;
-use owl_structural_model::{Axiom, ClassExpression, Entity, EntityKind, OntologyId};
+use owl_structural_model::{
+    Axiom, ClassExpression, Entity, EntityKind, ObjectPropertyExpression, OntologyId,
+};
 use rdf_winnow::pn::{is_pn_chars, is_pn_chars_base, is_pn_chars_u};
 use tokio::io::AsyncRead;
 
@@ -182,7 +184,11 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
                         self.stage = Stage::Axioms;
                         return Ok(Event::Axiom(Box::new(axiom)));
                     }
-                    _ => return Err(ReadError::Unsupported(keyword)),
+                    _ => {
+                        let build = property_characteristic(&keyword)
+                            .ok_or(ReadError::Unsupported(keyword))?;
+                        Event::Axiom(Box::new(build(self.object_property_expression().await?)))
+                    }
                 };
                 self.expect(Token::Close, "closing parenthesis").await?;
                 if matches!(event, Event::Axiom(_)) {
@@ -263,6 +269,24 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
         self.expect(Token::Close, "closing entity parenthesis")
             .await?;
         Ok(Axiom::declaration(Entity::new(kind, iri)))
+    }
+
+    async fn object_property_expression(&mut self) -> Result<ObjectPropertyExpression, ReadError> {
+        let token = self.required("object property expression").await?;
+        match &token {
+            Token::Word(keyword) if keyword == "ObjectInverseOf" => {
+                self.expect(Token::Open, "opening inverse parenthesis")
+                    .await?;
+                let iri = self.required_iri().await?;
+                self.expect(Token::Close, "closing inverse parenthesis")
+                    .await?;
+                Ok(ObjectPropertyExpression::inverse_of(iri))
+            }
+            Token::Word(keyword) if keyword == "Annotation" => {
+                Err(ReadError::Unsupported(keyword.clone()))
+            }
+            _ => self.expand(token).map(ObjectPropertyExpression::named),
+        }
     }
 
     async fn nary_class_axiom(&mut self, keyword: &str) -> Result<Axiom, ReadError> {
@@ -391,4 +415,19 @@ fn standard_prefix(prefix: &str) -> Option<&'static str> {
         "xsd" => Some("http://www.w3.org/2001/XMLSchema#"),
         _ => None,
     }
+}
+
+type PropertyAxiomBuilder = fn(ObjectPropertyExpression) -> Axiom;
+
+fn property_characteristic(keyword: &str) -> Option<PropertyAxiomBuilder> {
+    Some(match keyword {
+        "FunctionalObjectProperty" => Axiom::functional_object_property,
+        "InverseFunctionalObjectProperty" => Axiom::inverse_functional_object_property,
+        "ReflexiveObjectProperty" => Axiom::reflexive_object_property,
+        "IrreflexiveObjectProperty" => Axiom::irreflexive_object_property,
+        "SymmetricObjectProperty" => Axiom::symmetric_object_property,
+        "AsymmetricObjectProperty" => Axiom::asymmetric_object_property,
+        "TransitiveObjectProperty" => Axiom::transitive_object_property,
+        _ => return None,
+    })
 }

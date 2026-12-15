@@ -6,7 +6,9 @@ Rust reader and writer for a subset of OWL 2 Functional-Style Syntax.
 slice handles prefix declarations, named or anonymous ontology headers,
 version IRIs, import declarations, all six entity declaration forms, and
 unannotated `SubClassOf`, `EquivalentClasses`, `DisjointClasses`, and
-`DisjointUnion` on named classes. It returns ontology IDs and
+`DisjointUnion` on named classes. It also supports all seven unary
+object-property characteristic axioms, including a named property or
+an `ObjectInverseOf` expression. It returns ontology IDs and
 axioms from `owl-structural-model` and leaves import retrieval to the caller.
 
 The reader bounds input read-ahead to 8 KiB, with caller limits for tokens,
@@ -26,7 +28,7 @@ remain unsupported. Structural validation beyond the supported grammar is a
 future slice.
 
 `FunctionalWriter` accepts the same events, emits absolute IRIs, and writes
-all six declaration forms and the reader's named-class axioms, preserving
+all six declaration forms and the reader's class and property axioms, preserving
 the source order and repeated list operands in the shared model.
 It buffers one bounded UTF-8 event and awaits the Tokio sink before accepting
 another. Prefixes must precede the ontology header, and imports must precede
