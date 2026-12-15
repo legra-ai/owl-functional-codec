@@ -9,7 +9,7 @@ use std::{collections::BTreeMap, fmt, io, num::NonZeroUsize};
 
 use iri_rfc3987::Iri;
 use owl_structural_model::{
-    Axiom, AxiomAnnotations, ClassExpression, Entity, EntityKind, ObjectPropertyChain,
+    Axiom, AxiomAnnotations, ClassExpression, Entity, EntityKind, Individual, ObjectPropertyChain,
     ObjectPropertyExpression, OntologyId, SubObjectPropertyExpression, UnorderedPair,
 };
 use rdf_winnow::pn::{is_pn_chars, is_pn_chars_base, is_pn_chars_u};
@@ -233,6 +233,19 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
                         };
                         Event::Axiom(Box::new(axiom))
                     }
+                    "ClassAssertion" => {
+                        let class = self.named_expression().await?;
+                        let individual = self.named_individual().await?;
+                        Event::Axiom(Box::new(Axiom::class_assertion(class, individual)))
+                    }
+                    "ObjectPropertyAssertion" => {
+                        let property = self.object_property_expression().await?;
+                        let source = self.named_individual().await?;
+                        let target = self.named_individual().await?;
+                        Event::Axiom(Box::new(Axiom::object_property_assertion(
+                            property, source, target,
+                        )))
+                    }
                     "EquivalentClasses" | "DisjointClasses" | "DisjointUnion" => {
                         let axiom = self.nary_class_axiom(&keyword).await?;
                         self.stage = Stage::Axioms;
@@ -345,6 +358,14 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
         }
         ObjectPropertyChain::try_new(members)
             .map_err(|_| ReadError::Syntax("at least two object property chain members"))
+    }
+
+    async fn named_individual(&mut self) -> Result<Individual, ReadError> {
+        let token = self.required("named individual").await?;
+        if matches!(&token, Token::Word(word) if word.starts_with("_:")) {
+            return Err(ReadError::Unsupported("anonymous individual".into()));
+        }
+        self.expand(token).map(Individual::Named)
     }
 
     async fn object_property_expression(&mut self) -> Result<ObjectPropertyExpression, ReadError> {

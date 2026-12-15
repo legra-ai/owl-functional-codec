@@ -2,7 +2,8 @@ use std::{collections::BTreeSet, fmt, io, num::NonZeroUsize};
 
 use iri_rfc3987::Iri;
 use owl_structural_model::{
-    Axiom, ClassExpression, EntityKind, ObjectPropertyExpression, SubObjectPropertyExpression,
+    Axiom, ClassExpression, EntityKind, Individual, ObjectPropertyExpression,
+    SubObjectPropertyExpression,
 };
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 
@@ -270,6 +271,37 @@ impl Encoder {
             }
             Axiom::ObjectPropertyDomain { .. } | Axiom::ObjectPropertyRange { .. } => {
                 Err(WriteError::Unsupported("complex class expression"))
+            }
+            Axiom::ClassAssertion {
+                class: ClassExpression::Named(class),
+                individual: Individual::Named(individual),
+                ..
+            } => {
+                self.append("ClassAssertion(")?;
+                self.iri(class)?;
+                self.append(" ")?;
+                self.iri(individual)?;
+                self.append(")\n")
+            }
+            Axiom::ObjectPropertyAssertion {
+                property,
+                source: Individual::Named(source),
+                target: Individual::Named(target),
+                ..
+            } => {
+                self.append("ObjectPropertyAssertion(")?;
+                self.object_property(property)?;
+                self.append(" ")?;
+                self.iri(source)?;
+                self.append(" ")?;
+                self.iri(target)?;
+                self.append(")\n")
+            }
+            Axiom::ClassAssertion { .. } => Err(WriteError::Unsupported(
+                "complex class expression or anonymous individual",
+            )),
+            Axiom::ObjectPropertyAssertion { .. } => {
+                Err(WriteError::Unsupported("anonymous individual"))
             }
             Axiom::FunctionalObjectProperty { property, .. }
             | Axiom::InverseFunctionalObjectProperty { property, .. }
