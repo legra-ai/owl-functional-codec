@@ -1,6 +1,9 @@
-//! Pull-based reader for a subset of OWL 2 Functional-Style Syntax.
+//! Asynchronous reader and writer for a subset of OWL 2 Functional-Style Syntax.
 
 mod lexer;
+mod writer;
+
+pub use writer::{FunctionalWriter, WriteError, WriteLimits};
 
 use std::{collections::BTreeMap, fmt, io, num::NonZeroUsize};
 
