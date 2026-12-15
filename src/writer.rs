@@ -1,7 +1,7 @@
 use std::{collections::BTreeSet, fmt, io, num::NonZeroUsize};
 
 use iri_rfc3987::Iri;
-use owl_structural_model::{Axiom, ClassExpression, EntityKind};
+use owl_structural_model::{Axiom, ClassExpression, EntityKind, ObjectPropertyExpression};
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 
 use crate::{Event, Stage, standard_prefix, valid_prefix};
@@ -228,6 +228,25 @@ impl Encoder {
             }
             Axiom::DisjointUnion { class, classes, .. } => {
                 self.class_list("DisjointUnion", Some(class), classes.as_slice())
+            }
+            Axiom::FunctionalObjectProperty { property, .. }
+            | Axiom::InverseFunctionalObjectProperty { property, .. }
+            | Axiom::ReflexiveObjectProperty { property, .. }
+            | Axiom::IrreflexiveObjectProperty { property, .. }
+            | Axiom::SymmetricObjectProperty { property, .. }
+            | Axiom::AsymmetricObjectProperty { property, .. }
+            | Axiom::TransitiveObjectProperty { property, .. } => {
+                self.append(axiom.kind().functional_syntax_production())?;
+                self.append("(")?;
+                match property {
+                    ObjectPropertyExpression::Named(iri) => self.iri(iri)?,
+                    ObjectPropertyExpression::InverseOf(iri) => {
+                        self.append("ObjectInverseOf(")?;
+                        self.iri(iri)?;
+                        self.append(")")?;
+                    }
+                }
+                self.append(")\n")
             }
             Axiom::SubClassOf { .. } => Err(WriteError::Unsupported("complex class expression")),
             _ => Err(WriteError::Unsupported("axiom type")),
