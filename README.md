@@ -8,7 +8,9 @@ version IRIs, import declarations, all six entity declaration forms, and
 unannotated `SubClassOf`, `EquivalentClasses`, `DisjointClasses`, and
 `DisjointUnion` on named classes. It also supports all seven unary
 object-property characteristic axioms, including a named property or
-an `ObjectInverseOf` expression. It returns ontology IDs and
+an `ObjectInverseOf` expression. `SubObjectPropertyOf` and
+`InverseObjectProperties` support those same operands. Property chains
+remain unsupported. It returns ontology IDs and
 axioms from `owl-structural-model` and leaves import retrieval to the caller.
 
 The reader bounds input read-ahead to 8 KiB, with caller limits for tokens,

@@ -9,7 +9,8 @@ use std::{collections::BTreeMap, fmt, io, num::NonZeroUsize};
 
 use iri_rfc3987::Iri;
 use owl_structural_model::{
-    Axiom, ClassExpression, Entity, EntityKind, ObjectPropertyExpression, OntologyId,
+    Axiom, AxiomAnnotations, ClassExpression, Entity, EntityKind, ObjectPropertyExpression,
+    OntologyId, SubObjectPropertyExpression, UnorderedPair,
 };
 use rdf_winnow::pn::{is_pn_chars, is_pn_chars_base, is_pn_chars_u};
 use tokio::io::AsyncRead;
@@ -179,6 +180,27 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
                         let sup = self.named_expression().await?;
                         Event::Axiom(Box::new(Axiom::sub_class_of(sub, sup)))
                     }
+                    "SubObjectPropertyOf" => {
+                        let token = self.required("subproperty expression").await?;
+                        if matches!(&token, Token::Word(keyword) if keyword == "ObjectPropertyChain")
+                        {
+                            return Err(ReadError::Unsupported("ObjectPropertyChain".into()));
+                        }
+                        let sub = self.expand_property_expression(token).await?;
+                        let sup = self.object_property_expression().await?;
+                        Event::Axiom(Box::new(Axiom::sub_object_property_of(
+                            SubObjectPropertyExpression::Property(sub),
+                            sup,
+                        )))
+                    }
+                    "InverseObjectProperties" => {
+                        let first = self.object_property_expression().await?;
+                        let second = self.object_property_expression().await?;
+                        Event::Axiom(Box::new(Axiom::InverseObjectProperties {
+                            properties: UnorderedPair::new(first, second),
+                            annotations: AxiomAnnotations::empty(),
+                        }))
+                    }
                     "EquivalentClasses" | "DisjointClasses" | "DisjointUnion" => {
                         let axiom = self.nary_class_axiom(&keyword).await?;
                         self.stage = Stage::Axioms;
@@ -273,6 +295,13 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
 
     async fn object_property_expression(&mut self) -> Result<ObjectPropertyExpression, ReadError> {
         let token = self.required("object property expression").await?;
+        self.expand_property_expression(token).await
+    }
+
+    async fn expand_property_expression(
+        &mut self,
+        token: Token,
+    ) -> Result<ObjectPropertyExpression, ReadError> {
         match &token {
             Token::Word(keyword) if keyword == "ObjectInverseOf" => {
                 self.expect(Token::Open, "opening inverse parenthesis")
