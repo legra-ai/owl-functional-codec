@@ -94,7 +94,7 @@ async fn distinguishes_unsupported_productions_from_arity_errors() {
     for (text, unsupported) in [
         (
             "DataPropertyDomain(<urn:p> ObjectOneOf(_:x))",
-            "anonymous individual",
+            "anonymous individual requires a document scope",
         ),
         (
             "FunctionalDataProperty(Annotation(<urn:a> \"x\") <urn:p>)",

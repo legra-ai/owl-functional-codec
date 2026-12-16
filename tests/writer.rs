@@ -145,7 +145,11 @@ async fn unsupported_axioms_are_refused_before_emitting_a_prefix() {
     let complex = Axiom::sub_class_of(
         ClassExpression::named(iri("urn:C")),
         ClassExpression::object_one_of(vec![owl_structural_model::Individual::Anonymous(
-            owl_structural_model::BlankNodeId::try_new(iri("urn:scope"), "i".to_owned()).unwrap(),
+            owl_structural_model::BlankNodeId::try_new(
+                iri("urn:scope"),
+                "invalid:label".to_owned(),
+            )
+            .unwrap(),
         )])
         .unwrap(),
     );

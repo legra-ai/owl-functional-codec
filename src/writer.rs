@@ -8,7 +8,8 @@ use owl_structural_model::{
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 
 use crate::{
-    EXPRESSION_DEPTH, EXPRESSION_NODES, Event, KEY_OPERANDS, Stage, standard_prefix, valid_prefix,
+    EXPRESSION_DEPTH, EXPRESSION_NODES, Event, KEY_OPERANDS, Stage, standard_prefix, valid_local,
+    valid_prefix,
 };
 
 /// Limits on one UTF-8 event and the prefix names retained before the header.
@@ -76,6 +77,7 @@ pub struct FunctionalWriter<W> {
     limits: WriteLimits,
     stage: Stage,
     prefixes: BTreeSet<String>,
+    blank_scope: Option<Iri<String>>,
     stopped: bool,
 }
 
@@ -86,6 +88,7 @@ impl<W: AsyncWrite + Unpin> FunctionalWriter<W> {
             limits,
             stage: Stage::Prefixes,
             prefixes: BTreeSet::new(),
+            blank_scope: None,
             stopped: false,
         }
     }
@@ -100,6 +103,7 @@ impl<W: AsyncWrite + Unpin> FunctionalWriter<W> {
         let mut output = Encoder {
             bytes: Vec::new(),
             limit: self.limits.event_bytes.get(),
+            blank_scope: self.blank_scope.clone(),
         };
         let next = match (&self.stage, event) {
             (Stage::Prefixes, Event::Prefix { name, namespace }) => {
@@ -164,6 +168,7 @@ impl<W: AsyncWrite + Unpin> FunctionalWriter<W> {
             Event::Ontology(_) => self.prefixes.clear(),
             _ => {}
         }
+        self.blank_scope = output.blank_scope;
         self.stage = next;
         self.stopped = false;
         Ok(())
@@ -178,6 +183,7 @@ impl<W: AsyncWrite + Unpin> FunctionalWriter<W> {
 struct Encoder {
     bytes: Vec<u8>,
     limit: usize,
+    blank_scope: Option<Iri<String>>,
 }
 
 impl Encoder {
@@ -193,6 +199,31 @@ impl Encoder {
         self.append("<")?;
         self.append(iri.as_str())?;
         self.append(">")
+    }
+
+    fn individual(&mut self, individual: &Individual) -> Result<(), WriteError> {
+        match individual {
+            Individual::Named(iri) => self.iri(iri),
+            Individual::Anonymous(blank) => {
+                if !valid_local(blank.label()) {
+                    return Err(WriteError::Unsupported("SPARQL 1.0 blank node label"));
+                }
+                if blank.scope().as_str().len() > self.limit {
+                    return Err(WriteError::EventLimit { limit: self.limit });
+                }
+                match &self.blank_scope {
+                    Some(scope) if scope != blank.scope() => {
+                        return Err(WriteError::Unsupported(
+                            "multiple anonymous individual scopes in one document",
+                        ));
+                    }
+                    Some(_) => {}
+                    None => self.blank_scope = Some(blank.scope().clone()),
+                }
+                self.append("_:")?;
+                self.append(blank.label())
+            }
+        }
     }
 
     fn axiom(&mut self, axiom: &Axiom) -> Result<(), WriteError> {
@@ -320,25 +351,22 @@ impl Encoder {
                 self.append(keyword)?;
                 self.append("(")?;
                 for (index, individual) in individuals.as_slice().iter().enumerate() {
-                    let Individual::Named(iri) = individual else {
-                        return Err(WriteError::Unsupported("anonymous individual"));
-                    };
                     if index != 0 {
                         self.append(" ")?;
                     }
-                    self.iri(iri)?;
+                    self.individual(individual)?;
                 }
                 self.append(")\n")
             }
             Axiom::DataPropertyAssertion {
                 property,
-                source: Individual::Named(source),
+                source,
                 value,
                 ..
             }
             | Axiom::NegativeDataPropertyAssertion {
                 property,
-                source: Individual::Named(source),
+                source,
                 value,
                 ..
             } => {
@@ -346,7 +374,7 @@ impl Encoder {
                 self.append("(")?;
                 self.iri(property)?;
                 self.append(" ")?;
-                self.iri(source)?;
+                self.individual(source)?;
                 self.append(" ")?;
                 self.literal(value)?;
                 self.append(")\n")
@@ -371,41 +399,34 @@ impl Encoder {
                 self.append("))\n")
             }
             Axiom::ClassAssertion {
-                class,
-                individual: Individual::Named(individual),
-                ..
+                class, individual, ..
             } => {
                 self.append("ClassAssertion(")?;
                 self.class_expression(class)?;
                 self.append(" ")?;
-                self.iri(individual)?;
+                self.individual(individual)?;
                 self.append(")\n")
             }
             Axiom::ObjectPropertyAssertion {
                 property,
-                source: Individual::Named(source),
-                target: Individual::Named(target),
+                source,
+                target,
                 ..
             }
             | Axiom::NegativeObjectPropertyAssertion {
                 property,
-                source: Individual::Named(source),
-                target: Individual::Named(target),
+                source,
+                target,
                 ..
             } => {
                 self.append(axiom.kind().functional_syntax_production())?;
                 self.append("(")?;
                 self.object_property(property)?;
                 self.append(" ")?;
-                self.iri(source)?;
+                self.individual(source)?;
                 self.append(" ")?;
-                self.iri(target)?;
+                self.individual(target)?;
                 self.append(")\n")
-            }
-            Axiom::ClassAssertion { .. } => Err(WriteError::Unsupported("anonymous individual")),
-            Axiom::ObjectPropertyAssertion { .. }
-            | Axiom::NegativeObjectPropertyAssertion { .. } => {
-                Err(WriteError::Unsupported("anonymous individual"))
             }
             Axiom::FunctionalObjectProperty { property, .. }
             | Axiom::InverseFunctionalObjectProperty { property, .. }
@@ -600,10 +621,7 @@ impl Encoder {
                     if index != 0 {
                         self.append(" ")?;
                     }
-                    let Individual::Named(iri) = individual else {
-                        return Err(WriteError::Unsupported("anonymous individual"));
-                    };
-                    self.iri(iri)?;
+                    self.individual(individual)?;
                 }
             }
             ClassExpression::ObjectSomeValuesFrom { property, filler }
@@ -614,14 +632,11 @@ impl Encoder {
             }
             ClassExpression::ObjectHasValue {
                 property,
-                individual: Individual::Named(iri),
+                individual,
             } => {
                 self.object_property(property)?;
                 self.append(" ")?;
-                self.iri(iri)?;
-            }
-            ClassExpression::ObjectHasValue { .. } => {
-                return Err(WriteError::Unsupported("anonymous individual"));
+                self.individual(individual)?;
             }
             ClassExpression::ObjectHasSelf { property } => self.object_property(property)?,
             ClassExpression::ObjectMinCardinality {
