@@ -18,6 +18,31 @@ use tokio::io::AsyncRead;
 
 use lexer::{Lexer, Token};
 
+const DATA_RANGE_DEPTH: usize = 64;
+const DATA_RANGE_NODES: usize = 4096;
+
+enum RangeOperator {
+    Intersection,
+    Union,
+    Complement,
+}
+
+impl RangeOperator {
+    fn finish(self, operands: Vec<DataRange>) -> Result<DataRange, ReadError> {
+        match self {
+            Self::Intersection => DataRange::data_intersection_of(operands),
+            Self::Union => DataRange::data_union_of(operands),
+            Self::Complement => {
+                let [operand]: [_; 1] = operands
+                    .try_into()
+                    .map_err(|_| ReadError::Syntax("one complement operand"))?;
+                return Ok(DataRange::data_complement_of(operand));
+            }
+        }
+        .map_err(|_| ReadError::Syntax("at least two data range operands"))
+    }
+}
+
 /// Document resource limits. The token limit also bounds comments and expanded IRIs.
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
@@ -45,13 +70,31 @@ pub enum ReadError {
     Io(io::Error),
     Syntax(&'static str),
     Unsupported(String),
-    TokenLimit { limit: usize },
-    PrefixLimit { limit: usize },
-    ClassOperandLimit { limit: usize },
-    IndividualOperandLimit { limit: usize },
-    DataPropertyOperandLimit { limit: usize },
-    ObjectPropertyOperandLimit { limit: usize },
-    PropertyChainLimit { limit: usize },
+    TokenLimit {
+        limit: usize,
+    },
+    PrefixLimit {
+        limit: usize,
+    },
+    ClassOperandLimit {
+        limit: usize,
+    },
+    IndividualOperandLimit {
+        limit: usize,
+    },
+    DataPropertyOperandLimit {
+        limit: usize,
+    },
+    DataRangeLimit {
+        limit: usize,
+        dimension: &'static str,
+    },
+    ObjectPropertyOperandLimit {
+        limit: usize,
+    },
+    PropertyChainLimit {
+        limit: usize,
+    },
     PrefixDeclaration,
     UnknownPrefix(String),
     Stopped,
@@ -77,6 +120,9 @@ impl fmt::Display for ReadError {
             }
             Self::DataPropertyOperandLimit { limit } => {
                 write!(f, "data property list exceeds {limit} operands")
+            }
+            Self::DataRangeLimit { limit, dimension } => {
+                write!(f, "data range exceeds {limit} {dimension}")
             }
             Self::ObjectPropertyOperandLimit { limit } => {
                 write!(f, "object property list exceeds {limit} operands")
@@ -272,9 +318,10 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
                     }
                     "DataPropertyDomain"
                     | "DataPropertyRange"
+                    | "DatatypeDefinition"
                     | "FunctionalDataProperty"
                     | "SubDataPropertyOf" => {
-                        let token = self.required("named data property").await?;
+                        let token = self.required("named data property or datatype").await?;
                         if matches!(&token, Token::Word(word) if word == "Annotation") {
                             return Err(ReadError::Unsupported("Annotation".to_owned()));
                         }
@@ -285,23 +332,10 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
                                 self.named_expression().await?,
                             ),
                             "DataPropertyRange" => {
-                                let token = self.required("named datatype").await?;
-                                if let Token::Word(word) = &token
-                                    && matches!(
-                                        word.as_str(),
-                                        "DataIntersectionOf"
-                                            | "DataUnionOf"
-                                            | "DataComplementOf"
-                                            | "DataOneOf"
-                                            | "DatatypeRestriction"
-                                    )
-                                {
-                                    return Err(ReadError::Unsupported(word.clone()));
-                                }
-                                Axiom::data_property_range(
-                                    property,
-                                    DataRange::Datatype(self.expand(token)?),
-                                )
+                                Axiom::data_property_range(property, self.data_range().await?)
+                            }
+                            "DatatypeDefinition" => {
+                                Axiom::datatype_definition(property, self.data_range().await?)
                             }
                             "SubDataPropertyOf" => {
                                 Axiom::sub_data_property_of(property, self.required_iri().await?)
@@ -606,6 +640,59 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
             None => Axiom::disjoint_classes(classes),
         }
         .map_err(|_| ReadError::Syntax("at least two class list operands"))
+    }
+
+    async fn data_range(&mut self) -> Result<DataRange, ReadError> {
+        let mut frames: Vec<(RangeOperator, Vec<DataRange>)> = Vec::new();
+        let mut nodes = 0;
+        loop {
+            let token = self.required("data range or closing parenthesis").await?;
+            let range = if token == Token::Close {
+                let (operator, operands) = frames.pop().ok_or(ReadError::Syntax("data range"))?;
+                operator.finish(operands)?
+            } else {
+                if matches!(frames.last(), Some((RangeOperator::Complement, operands)) if !operands.is_empty())
+                {
+                    return Err(ReadError::Syntax("one complement operand"));
+                }
+                if frames.len() == DATA_RANGE_DEPTH {
+                    return Err(ReadError::DataRangeLimit {
+                        limit: DATA_RANGE_DEPTH,
+                        dimension: "nesting levels",
+                    });
+                }
+                if nodes == DATA_RANGE_NODES {
+                    return Err(ReadError::DataRangeLimit {
+                        limit: DATA_RANGE_NODES,
+                        dimension: "nodes",
+                    });
+                }
+                nodes += 1;
+                let operator = match &token {
+                    Token::Word(word) => match word.as_str() {
+                        "DataIntersectionOf" => Some(RangeOperator::Intersection),
+                        "DataUnionOf" => Some(RangeOperator::Union),
+                        "DataComplementOf" => Some(RangeOperator::Complement),
+                        "DataOneOf" | "DatatypeRestriction" => {
+                            return Err(ReadError::Unsupported(word.clone()));
+                        }
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                if let Some(operator) = operator {
+                    self.expect(Token::Open, "opening data range parenthesis")
+                        .await?;
+                    frames.push((operator, Vec::new()));
+                    continue;
+                }
+                DataRange::datatype(self.expand(token)?)
+            };
+            let Some((_, operands)) = frames.last_mut() else {
+                return Ok(range);
+            };
+            operands.push(range);
+        }
     }
 
     async fn named_expression(&mut self) -> Result<ClassExpression, ReadError> {

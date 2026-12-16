@@ -145,3 +145,148 @@ async fn data_property_operand_limit_applies_before_input_closes() {
         Err(ReadError::DataPropertyOperandLimit { limit: 1024 })
     ));
 }
+
+#[tokio::test]
+async fn nested_data_ranges_round_trip_in_range_and_definition_axioms() {
+    let range = DataRange::data_union_of(vec![
+        DataRange::datatype(iri("urn:x")),
+        DataRange::data_intersection_of(vec![
+            DataRange::datatype(iri("urn:y")),
+            DataRange::data_complement_of(DataRange::datatype(iri("urn:z"))),
+        ])
+        .unwrap(),
+    ])
+    .unwrap();
+    let expected = [
+        Axiom::data_property_range(iri("urn:p"), range.clone()),
+        Axiom::datatype_definition(iri("urn:d"), range),
+    ]
+    .map(|axiom| Event::Axiom(Box::new(axiom)));
+    let source = b"Ontology(DataPropertyRange(<urn:p> DataUnionOf(<urn:x> DataIntersectionOf(<urn:y> DataComplementOf(<urn:z>)))) DatatypeDefinition(<urn:d> DataUnionOf(<urn:x> DataIntersectionOf(<urn:y> DataComplementOf(<urn:z>)))))";
+    let limits = Limits {
+        token_bytes: n(128),
+        prefixes: 0,
+    };
+    let mut reader = FunctionalReader::new(source.as_slice(), limits);
+    assert!(matches!(
+        reader.next_event().await.unwrap(),
+        Some(Event::Ontology(_))
+    ));
+    for event in &expected {
+        assert_eq!(reader.next_event().await.unwrap().as_ref(), Some(event));
+    }
+    assert_eq!(reader.next_event().await.unwrap(), Some(Event::End));
+    let mut writer = FunctionalWriter::new(
+        Vec::new(),
+        WriteLimits {
+            event_bytes: n(4096),
+            prefixes: 0,
+        },
+    );
+    writer
+        .write_event(&Event::Ontology(OntologyId::anonymous()))
+        .await
+        .unwrap();
+    for event in &expected {
+        writer.write_event(event).await.unwrap();
+    }
+    writer.write_event(&Event::End).await.unwrap();
+    let output = writer.into_inner();
+    let mut reader = FunctionalReader::new(output.as_slice(), limits);
+    assert!(matches!(
+        reader.next_event().await.unwrap(),
+        Some(Event::Ontology(_))
+    ));
+    for event in expected {
+        assert_eq!(reader.next_event().await.unwrap(), Some(event));
+    }
+    assert_eq!(reader.next_event().await.unwrap(), Some(Event::End));
+}
+
+#[tokio::test]
+async fn data_range_operators_enforce_operand_arity() {
+    for range in [
+        "DataUnionOf()",
+        "DataIntersectionOf(<urn:x>)",
+        "DataComplementOf()",
+        "DataComplementOf(<urn:x> <urn:y>)",
+    ] {
+        let source = format!("Ontology(DataPropertyRange(<urn:p> {range}))");
+        let mut reader = FunctionalReader::new(
+            source.as_bytes(),
+            Limits {
+                token_bytes: n(128),
+                prefixes: 0,
+            },
+        );
+        assert!(matches!(
+            reader.next_event().await.unwrap(),
+            Some(Event::Ontology(_))
+        ));
+        assert!(matches!(
+            reader.next_event().await,
+            Err(ReadError::Syntax(_))
+        ));
+    }
+}
+
+#[tokio::test]
+async fn data_range_size_limits_fail_before_unfinished_input() {
+    use tokio::io::AsyncWriteExt;
+    let ranges = [
+        ("DataComplementOf(".repeat(65), 64, "nesting levels"),
+        (
+            format!("DataUnionOf({}DataUnionOf(", "<urn:d> ".repeat(4095)),
+            4096,
+            "nodes",
+        ),
+    ];
+    for (range, expected_limit, expected_dimension) in ranges {
+        let (mut sender, source) = tokio::io::duplex(65_536);
+        sender
+            .write_all(format!("Ontology(DatatypeDefinition(<urn:d> {range}").as_bytes())
+            .await
+            .unwrap();
+        let mut reader = FunctionalReader::new(
+            source,
+            Limits {
+                token_bytes: n(128),
+                prefixes: 0,
+            },
+        );
+        assert!(matches!(
+            reader.next_event().await.unwrap(),
+            Some(Event::Ontology(_))
+        ));
+        assert!(matches!(reader.next_event().await,
+            Err(ReadError::DataRangeLimit { limit, dimension }) if limit == expected_limit && dimension == expected_dimension));
+    }
+}
+
+#[tokio::test]
+async fn writer_rejects_overdeep_range_before_output() {
+    let mut range = DataRange::datatype(iri("urn:d"));
+    for _ in 0..64 {
+        range = DataRange::data_complement_of(range);
+    }
+    let event = Event::Axiom(Box::new(Axiom::datatype_definition(iri("urn:x"), range)));
+    let mut writer = FunctionalWriter::new(
+        Vec::new(),
+        WriteLimits {
+            event_bytes: n(4096),
+            prefixes: 0,
+        },
+    );
+    writer
+        .write_event(&Event::Ontology(OntologyId::anonymous()))
+        .await
+        .unwrap();
+    assert!(matches!(
+        writer.write_event(&event).await,
+        Err(owl_functional_codec::WriteError::Unsupported(
+            "data range structure limit"
+        ))
+    ));
+    writer.write_event(&Event::End).await.unwrap();
+    assert_eq!(writer.into_inner(), b"Ontology(\n)\n");
+}

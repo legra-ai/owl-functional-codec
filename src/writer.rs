@@ -7,7 +7,7 @@ use owl_structural_model::{
 };
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 
-use crate::{Event, Stage, standard_prefix, valid_prefix};
+use crate::{DATA_RANGE_DEPTH, DATA_RANGE_NODES, Event, Stage, standard_prefix, valid_prefix};
 
 /// Limits on one UTF-8 event and the prefix names retained before the header.
 #[derive(Clone, Copy, Debug)]
@@ -283,10 +283,21 @@ impl Encoder {
                 ..
             } => self.iri_axiom("DataPropertyDomain", [property, class]),
             Axiom::DataPropertyRange {
-                property,
-                range: DataRange::Datatype(datatype),
+                property, range, ..
+            }
+            | Axiom::DatatypeDefinition {
+                datatype: property,
+                range,
                 ..
-            } => self.iri_axiom("DataPropertyRange", [property, datatype]),
+            } => {
+                self.append(axiom.kind().functional_syntax_production())?;
+                self.append("(")?;
+                self.iri(property)?;
+                self.append(" ")?;
+                let mut nodes = 0;
+                self.data_range(range, 1, &mut nodes)?;
+                self.append(")\n")
+            }
             Axiom::FunctionalDataProperty { property, .. } => {
                 self.iri_axiom("FunctionalDataProperty", [property])
             }
@@ -303,7 +314,6 @@ impl Encoder {
             Axiom::DataPropertyDomain { .. } => {
                 Err(WriteError::Unsupported("complex class expression"))
             }
-            Axiom::DataPropertyRange { .. } => Err(WriteError::Unsupported("compound data range")),
             Axiom::SameIndividual { individuals, .. }
             | Axiom::DifferentIndividuals { individuals, .. } => {
                 let keyword = axiom.kind().functional_syntax_production();
@@ -449,6 +459,37 @@ impl Encoder {
                 self.append(")")
             }
         }
+    }
+
+    fn data_range(
+        &mut self,
+        range: &DataRange,
+        depth: usize,
+        nodes: &mut usize,
+    ) -> Result<(), WriteError> {
+        if depth > DATA_RANGE_DEPTH || *nodes == DATA_RANGE_NODES {
+            return Err(WriteError::Unsupported("data range structure limit"));
+        }
+        *nodes += 1;
+        let operands = match range {
+            DataRange::Datatype(iri) => return self.iri(iri),
+            DataRange::DataIntersectionOf(operands) | DataRange::DataUnionOf(operands) => {
+                operands.as_slice()
+            }
+            DataRange::DataComplementOf(operand) => std::slice::from_ref(operand.as_ref()),
+            DataRange::DataOneOf(_) | DataRange::DatatypeRestriction { .. } => {
+                return Err(WriteError::Unsupported("data range production"));
+            }
+        };
+        self.append(range.kind().functional_syntax_production())?;
+        self.append("(")?;
+        for (index, operand) in operands.iter().enumerate() {
+            if index != 0 {
+                self.append(" ")?;
+            }
+            self.data_range(operand, depth + 1, nodes)?;
+        }
+        self.append(")")
     }
 
     fn iri_axiom<'a>(
