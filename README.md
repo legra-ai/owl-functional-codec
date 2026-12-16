@@ -111,3 +111,10 @@ against SPARQL 1.0 blank node labels and bounds the supplied scope by the
 token byte limit. The writer emits labels without their scope and requires
 all anonymous individuals in a document to share one scope. It validates
 labels and scope consistency before emitting an event.
+
+The [pinned OWL 2 Primer example](tests/w3c/SOURCE.md) exercises 111 axioms
+and compares the complete structural event stream after writing and parsing
+again. The fixture test removes the example's two redundant standard-prefix
+declarations and separately verifies that the reader rejects the first such
+declaration. A duplex test withholds the document tail until the first axiom
+is delivered and checks that dropping the reader closes the source.
