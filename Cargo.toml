@@ -1,12 +1,15 @@
 [package]
 name = "owl-functional-codec"
-version = "0.0.0"
+version = "0.0.1"
 edition = "2024"
 rust-version = "1.99.1"
 description = "Streaming OWL 2 Functional-Style Syntax codec"
 repository = "https://github.com/legra-ai/owl-functional-codec"
 license = "Apache-2.0"
-publish = false
+readme = "README.md"
+keywords = ["owl", "owl2", "ontology", "functional-syntax", "semantic-web"]
+categories = ["parser-implementations", "encoding"]
+include = ["/src", "/tests", "/Cargo.toml", "/Cargo.lock", "/README.md", "/LICENSE"]
 
 [dependencies]
 iri-rfc3987 = "0.3.21"
