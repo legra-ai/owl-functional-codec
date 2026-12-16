@@ -90,17 +90,11 @@ async fn data_property_axioms_enforce_arity() {
 }
 
 #[tokio::test]
-async fn distinguishes_unsupported_productions_from_arity_errors() {
-    for (text, unsupported) in [
-        (
-            "DataPropertyDomain(<urn:p> ObjectOneOf(_:x))",
-            "anonymous individual requires a document scope",
-        ),
-        (
-            "FunctionalDataProperty(Annotation(<urn:a> \"x\") <urn:p>)",
-            "Annotation",
-        ),
-    ] {
+async fn refuses_anonymous_class_members_without_a_scope() {
+    for (text, unsupported) in [(
+        "DataPropertyDomain(<urn:p> ObjectOneOf(_:x))",
+        "anonymous individual requires a document scope",
+    )] {
         let input = format!("Ontology({text})");
         let mut reader = FunctionalReader::new(
             input.as_bytes(),

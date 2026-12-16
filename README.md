@@ -5,7 +5,7 @@ Rust reader and writer for a subset of OWL 2 Functional-Style Syntax.
 `FunctionalReader` pulls UTF-8 document events from a Tokio reader. The first
 slice handles prefix declarations, named or anonymous ontology headers,
 version IRIs, import declarations, all six entity declaration forms, and
-unannotated `SubClassOf`, `EquivalentClasses`, `DisjointClasses`, and
+`SubClassOf`, `EquivalentClasses`, `DisjointClasses`, and
 `DisjointUnion` with supported class expressions. The defined class in
 `DisjointUnion` must be named. It also supports all seven unary
 object-property characteristic axioms, including a named property or
@@ -42,7 +42,10 @@ positions. Datatype arity is a semantic validation concern. An unqualified
 data cardinality uses `rdfs:Literal` in the model and omits it in output.
 Each expression is limited to 64 levels and 4096 nodes, including
 enumeration members, data property lists and nested data ranges.
-Axiom annotations remain unsupported.
+Supported axioms accept leading annotations, including nested annotations
+and scoped anonymous values. Each axiom's annotations share a limit of 64
+nesting levels and 4096 annotation nodes. Ontology annotations and the
+annotation assertion axiom family remain unsupported.
 
 `FunctionalWriter` accepts the same events, emits absolute IRIs, and writes
 all six declaration forms and the reader's class and property axioms, preserving
@@ -87,7 +90,7 @@ The reader accepts up to 1024 individuals per axiom.
 
 `DataPropertyAssertion` and `NegativeDataPropertyAssertion` support named properties and individuals. Values can be plain strings, typed literals, or language-tagged strings.
 
-`DataPropertyDomain`, `DataPropertyRange`, `FunctionalDataProperty`, and `SubDataPropertyOf` support named operands. Domains use the supported class-expression grammar. DataPropertyRange and DatatypeDefinition support named datatypes and nested DataUnionOf, DataIntersectionOf, and DataComplementOf. Reader and writer bound each data range to 64 levels and 4096 nodes. DataOneOf and DatatypeRestriction share the literal codec, retaining exact lexical forms and facet IRIs. Each enumeration value or facet/literal pair counts toward the 4096-node budget. Axiom annotations remain unsupported.
+`DataPropertyDomain`, `DataPropertyRange`, `FunctionalDataProperty`, and `SubDataPropertyOf` support named operands. Domains use the supported class-expression grammar. DataPropertyRange and DatatypeDefinition support named datatypes and nested DataUnionOf, DataIntersectionOf, and DataComplementOf. Reader and writer bound each data range to 64 levels and 4096 nodes. DataOneOf and DatatypeRestriction share the literal codec, retaining exact lexical forms and facet IRIs. Each enumeration value or facet/literal pair counts toward the 4096-node budget.
 
 `EquivalentDataProperties` and `DisjointDataProperties` preserve operand order and repeated occurrences. The reader accepts up to 1024 properties per axiom.
 

@@ -1,0 +1,84 @@
+use owl_structural_model::{Annotation, AnnotationValue, AxiomAnnotations, Individual};
+use tokio::io::AsyncRead;
+
+use super::{ANNOTATION_DEPTH, ANNOTATION_NODES, FunctionalReader, ReadError, Token};
+
+impl<R: AsyncRead + Unpin> FunctionalReader<R> {
+    pub(super) async fn axiom_annotations(&mut self) -> Result<AxiomAnnotations, ReadError> {
+        let mut nodes = 0;
+        let mut annotations = Vec::new();
+        loop {
+            let token = self.required("axiom annotation or operand").await?;
+            if !is_annotation(&token) {
+                self.lookahead = Some(token);
+                return Ok(AxiomAnnotations::new(annotations));
+            }
+            annotations.push(self.annotation(&mut nodes).await?);
+        }
+    }
+
+    async fn annotation(&mut self, nodes: &mut usize) -> Result<Annotation, ReadError> {
+        reserve_annotation(nodes)?;
+        self.expect(Token::Open, "opening annotation parenthesis")
+            .await?;
+        let mut frames = vec![Vec::new()];
+        loop {
+            let token = self
+                .required("nested annotation or annotation property")
+                .await?;
+            if is_annotation(&token) {
+                if frames.len() == ANNOTATION_DEPTH {
+                    return Err(ReadError::AnnotationLimit {
+                        limit: ANNOTATION_DEPTH,
+                        dimension: "nesting levels",
+                    });
+                }
+                reserve_annotation(nodes)?;
+                self.expect(Token::Open, "opening annotation parenthesis")
+                    .await?;
+                frames.push(Vec::new());
+                continue;
+            }
+            let property = self.expand(token)?;
+            let value = self.annotation_value().await?;
+            self.expect(Token::Close, "closing annotation parenthesis")
+                .await?;
+            let children = frames.pop().expect("annotation has a frame");
+            let annotation =
+                Annotation::new(property, value).with_annotations(AxiomAnnotations::new(children));
+            let Some(parent) = frames.last_mut() else {
+                return Ok(annotation);
+            };
+            parent.push(annotation);
+        }
+    }
+
+    async fn annotation_value(&mut self) -> Result<AnnotationValue, ReadError> {
+        let token = self.required("annotation value").await?;
+        if matches!(token, Token::Quoted(_)) {
+            return self.literal(token).await.map(AnnotationValue::Literal);
+        }
+        if matches!(&token, Token::Word(word) if word.starts_with("_:")) {
+            let Individual::Anonymous(blank) = self.expand_individual(token)? else {
+                return Err(ReadError::Syntax("anonymous annotation value"));
+            };
+            return Ok(AnnotationValue::AnonymousIndividual(blank));
+        }
+        self.expand(token).map(AnnotationValue::Iri)
+    }
+}
+
+fn is_annotation(token: &Token) -> bool {
+    matches!(token, Token::Word(word) if word == "Annotation")
+}
+
+fn reserve_annotation(nodes: &mut usize) -> Result<(), ReadError> {
+    if *nodes == ANNOTATION_NODES {
+        return Err(ReadError::AnnotationLimit {
+            limit: ANNOTATION_NODES,
+            dimension: "nodes",
+        });
+    }
+    *nodes += 1;
+    Ok(())
+}

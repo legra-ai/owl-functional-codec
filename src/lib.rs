@@ -1,5 +1,6 @@
 //! Asynchronous reader and writer for a subset of OWL 2 Functional-Style Syntax.
 
+mod annotation;
 mod class_expression;
 mod lexer;
 mod writer;
@@ -20,6 +21,8 @@ use tokio::io::AsyncRead;
 use lexer::{Lexer, Token};
 
 const KEY_OPERANDS: usize = 1024;
+const ANNOTATION_DEPTH: usize = 64;
+const ANNOTATION_NODES: usize = 4096;
 const EXPRESSION_DEPTH: usize = 64;
 const EXPRESSION_NODES: usize = 4096;
 
@@ -118,6 +121,10 @@ pub enum ReadError {
     KeyOperandLimit {
         limit: usize,
     },
+    AnnotationLimit {
+        limit: usize,
+        dimension: &'static str,
+    },
     PrefixDeclaration,
     UnknownPrefix(String),
     Stopped,
@@ -158,6 +165,9 @@ impl fmt::Display for ReadError {
             }
             Self::PropertyChainLimit { limit } => {
                 write!(f, "object property chain exceeds {limit} members")
+            }
+            Self::AnnotationLimit { limit, dimension } => {
+                write!(f, "axiom annotations exceed {limit} {dimension}")
             }
             Self::PrefixDeclaration => {
                 f.write_str("invalid, duplicate, or reserved prefix declaration")
@@ -282,6 +292,12 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
             }
             Token::Word(keyword) => {
                 self.expect(Token::Open, "opening parenthesis").await?;
+                let annotations = if keyword == "Import" {
+                    AxiomAnnotations::empty()
+                } else {
+                    self.axiom_annotations().await?
+                };
+                let mut closing_consumed = false;
                 let event = match keyword.as_str() {
                     "Import" if self.stage == Stage::Imports => {
                         Event::Import(self.required_iri().await?)
@@ -327,8 +343,8 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
                             Axiom::disjoint_object_properties(properties)
                         }
                         .map_err(|_| ReadError::Syntax("at least two object property operands"))?;
-                        self.stage = Stage::Axioms;
-                        return Ok(Event::Axiom(Box::new(axiom)));
+                        closing_consumed = true;
+                        Event::Axiom(Box::new(axiom))
                     }
                     "InverseObjectProperties" => {
                         let first = self.object_property_expression().await?;
@@ -362,11 +378,7 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
                     | "DatatypeDefinition"
                     | "FunctionalDataProperty"
                     | "SubDataPropertyOf" => {
-                        let token = self.required("named data property or datatype").await?;
-                        if matches!(&token, Token::Word(word) if word == "Annotation") {
-                            return Err(ReadError::Unsupported("Annotation".to_owned()));
-                        }
-                        let property = self.expand(token)?;
+                        let property = self.required_iri().await?;
                         let axiom = match keyword.as_str() {
                             "DataPropertyDomain" => Axiom::data_property_domain(
                                 property,
@@ -398,11 +410,6 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
                             if properties.len() == LIMIT {
                                 return Err(ReadError::DataPropertyOperandLimit { limit: LIMIT });
                             }
-                            if properties.is_empty()
-                                && matches!(&token, Token::Word(word) if word == "Annotation")
-                            {
-                                return Err(ReadError::Unsupported("Annotation".to_owned()));
-                            }
                             properties.push(self.expand(token)?);
                         }
                         let axiom = if keyword == "EquivalentDataProperties" {
@@ -411,8 +418,8 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
                             Axiom::disjoint_data_properties(properties)
                         }
                         .map_err(|_| ReadError::Syntax("at least two data property operands"))?;
-                        self.stage = Stage::Axioms;
-                        return Ok(Event::Axiom(Box::new(axiom)));
+                        closing_consumed = true;
+                        Event::Axiom(Box::new(axiom))
                     }
                     "SameIndividual" | "DifferentIndividuals" => {
                         let mut individuals = Vec::new();
@@ -434,16 +441,14 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
                             Axiom::different_individuals(individuals)
                         }
                         .map_err(|_| ReadError::Syntax("at least two individuals"))?;
-                        self.stage = Stage::Axioms;
-                        return Ok(Event::Axiom(Box::new(axiom)));
+                        closing_consumed = true;
+                        Event::Axiom(Box::new(axiom))
                     }
                     "DataPropertyAssertion" | "NegativeDataPropertyAssertion" => {
                         let property = self.required_iri().await?;
                         let source = self.individual().await?;
                         let token = self.required("quoted string").await?;
                         let value = self.literal(token).await?;
-                        self.expect(Token::Close, "closing parenthesis").await?;
-                        self.stage = Stage::Axioms;
                         let annotations = AxiomAnnotations::empty();
                         let axiom = if keyword == "NegativeDataPropertyAssertion" {
                             Axiom::NegativeDataPropertyAssertion {
@@ -460,7 +465,7 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
                                 annotations,
                             }
                         };
-                        return Ok(Event::Axiom(Box::new(axiom)));
+                        Event::Axiom(Box::new(axiom))
                     }
                     "HasKey" => Event::Axiom(Box::new(self.has_key().await?)),
                     "ClassAssertion" => {
@@ -481,8 +486,8 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
                     }
                     "EquivalentClasses" | "DisjointClasses" | "DisjointUnion" => {
                         let axiom = self.nary_class_axiom(&keyword).await?;
-                        self.stage = Stage::Axioms;
-                        return Ok(Event::Axiom(Box::new(axiom)));
+                        closing_consumed = true;
+                        Event::Axiom(Box::new(axiom))
                     }
                     _ => {
                         let build = property_characteristic(&keyword)
@@ -490,11 +495,15 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
                         Event::Axiom(Box::new(build(self.object_property_expression().await?)))
                     }
                 };
-                self.expect(Token::Close, "closing parenthesis").await?;
-                if matches!(event, Event::Axiom(_)) {
-                    self.stage = Stage::Axioms;
+                if !closing_consumed {
+                    self.expect(Token::Close, "closing parenthesis").await?;
                 }
-                Ok(event)
+                if let Event::Axiom(axiom) = event {
+                    self.stage = Stage::Axioms;
+                    Ok(Event::Axiom(Box::new(axiom.with_annotations(annotations))))
+                } else {
+                    Ok(event)
+                }
             }
             _ => Err(ReadError::Syntax("import, axiom, or closing parenthesis")),
         }
@@ -560,7 +569,6 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
             "DataProperty" => EntityKind::DataProperty,
             "AnnotationProperty" => EntityKind::AnnotationProperty,
             "NamedIndividual" => EntityKind::NamedIndividual,
-            "Annotation" => return Err(ReadError::Unsupported(kind)),
             _ => return Err(ReadError::Syntax("standard entity kind")),
         };
         self.expect(Token::Open, "opening entity parenthesis")
@@ -636,9 +644,6 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
                 self.expect(Token::Close, "closing inverse parenthesis")
                     .await?;
                 Ok(ObjectPropertyExpression::inverse_of(iri))
-            }
-            Token::Word(keyword) if keyword == "Annotation" => {
-                Err(ReadError::Unsupported(keyword.clone()))
             }
             _ => self.expand(token).map(ObjectPropertyExpression::named),
         }
