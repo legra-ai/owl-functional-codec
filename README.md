@@ -75,3 +75,5 @@ See the [OWL ecosystem map](https://github.com/legra-ai/owl-structural-model/blo
 The codec reads and writes SameIndividual and DifferentIndividuals with
 named individuals, preserving source order and repeated occurrences.
 The reader accepts up to 1024 individuals per axiom.
+
+DataPropertyAssertion supports named properties and named individuals. This slice accepts quoted xsd:string values.

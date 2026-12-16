@@ -9,6 +9,7 @@ pub(super) enum Token {
     Equals,
     FullIri(String),
     Word(String),
+    Quoted(String),
 }
 
 pub(super) struct Lexer<R> {
@@ -89,7 +90,43 @@ impl<R: AsyncRead + Unpin> Lexer<R> {
                         }
                     }
                 }
-                b'"' => return Err(ReadError::Unsupported("quoted string".into())),
+                b'"' => {
+                    self.advance();
+                    let mut bytes = Vec::new();
+                    let mut raw = 0;
+                    loop {
+                        let byte = self
+                            .peek()
+                            .await?
+                            .ok_or(ReadError::Syntax("closing quote"))?;
+                        self.advance();
+                        if byte == b'"' {
+                            break;
+                        }
+                        raw += 1;
+                        let byte = if byte == b'\\' {
+                            let escaped = self
+                                .peek()
+                                .await?
+                                .ok_or(ReadError::Syntax("string escape"))?;
+                            if !matches!(escaped, b'\\' | b'"') {
+                                return Err(ReadError::Syntax("string escape"));
+                            }
+                            self.advance();
+                            raw += 1;
+                            escaped
+                        } else {
+                            byte
+                        };
+                        if raw > self.limit {
+                            return Err(ReadError::TokenLimit { limit: self.limit });
+                        }
+                        bytes.push(byte);
+                    }
+                    return String::from_utf8(bytes)
+                        .map(|value| Some(Token::Quoted(value)))
+                        .map_err(|_| ReadError::Syntax("UTF-8 string"));
+                }
                 b'>' | b'@' | b'^' => return Err(ReadError::Syntax("Functional-Style token")),
                 _ => {
                     let mut word = Vec::new();
