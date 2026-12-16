@@ -9,8 +9,9 @@ use std::{collections::BTreeMap, fmt, io, num::NonZeroUsize};
 
 use iri_rfc3987::Iri;
 use owl_structural_model::{
-    Axiom, AxiomAnnotations, ClassExpression, Entity, EntityKind, Individual, ObjectPropertyChain,
-    ObjectPropertyExpression, OntologyId, SubObjectPropertyExpression, UnorderedPair,
+    Axiom, AxiomAnnotations, ClassExpression, DataRange, Entity, EntityKind, Individual,
+    ObjectPropertyChain, ObjectPropertyExpression, OntologyId, SubObjectPropertyExpression,
+    UnorderedPair,
 };
 use rdf_winnow::pn::{is_pn_chars, is_pn_chars_base, is_pn_chars_u};
 use tokio::io::AsyncRead;
@@ -234,6 +235,46 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
                                 range: class,
                                 annotations,
                             }
+                        };
+                        Event::Axiom(Box::new(axiom))
+                    }
+                    "DataPropertyDomain"
+                    | "DataPropertyRange"
+                    | "FunctionalDataProperty"
+                    | "SubDataPropertyOf" => {
+                        let token = self.required("named data property").await?;
+                        if matches!(&token, Token::Word(word) if word == "Annotation") {
+                            return Err(ReadError::Unsupported("Annotation".to_owned()));
+                        }
+                        let property = self.expand(token)?;
+                        let axiom = match keyword.as_str() {
+                            "DataPropertyDomain" => Axiom::data_property_domain(
+                                property,
+                                self.named_expression().await?,
+                            ),
+                            "DataPropertyRange" => {
+                                let token = self.required("named datatype").await?;
+                                if let Token::Word(word) = &token
+                                    && matches!(
+                                        word.as_str(),
+                                        "DataIntersectionOf"
+                                            | "DataUnionOf"
+                                            | "DataComplementOf"
+                                            | "DataOneOf"
+                                            | "DatatypeRestriction"
+                                    )
+                                {
+                                    return Err(ReadError::Unsupported(word.clone()));
+                                }
+                                Axiom::data_property_range(
+                                    property,
+                                    DataRange::Datatype(self.expand(token)?),
+                                )
+                            }
+                            "SubDataPropertyOf" => {
+                                Axiom::sub_data_property_of(property, self.required_iri().await?)
+                            }
+                            _ => Axiom::functional_data_property(property),
                         };
                         Event::Axiom(Box::new(axiom))
                     }
