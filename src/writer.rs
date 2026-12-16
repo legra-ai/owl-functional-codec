@@ -7,7 +7,9 @@ use owl_structural_model::{
 };
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 
-use crate::{DATA_RANGE_DEPTH, DATA_RANGE_NODES, Event, Stage, standard_prefix, valid_prefix};
+use crate::{
+    DATA_RANGE_DEPTH, DATA_RANGE_NODES, Event, KEY_OPERANDS, Stage, standard_prefix, valid_prefix,
+};
 
 /// Limits on one UTF-8 event and the prefix names retained before the header.
 #[derive(Clone, Copy, Debug)]
@@ -351,6 +353,28 @@ impl Encoder {
                 self.literal(value)?;
                 self.append(")\n")
             }
+            Axiom::HasKey {
+                class: ClassExpression::Named(class),
+                properties,
+                ..
+            } => {
+                if properties
+                    .object_properties()
+                    .len()
+                    .saturating_add(properties.data_properties().len())
+                    > KEY_OPERANDS
+                {
+                    return Err(WriteError::Unsupported("key property limit"));
+                }
+                self.append("HasKey(")?;
+                self.iri(class)?;
+                self.append(" (")?;
+                self.property_operands(properties.object_properties())?;
+                self.append(") (")?;
+                self.iri_operands(properties.data_properties())?;
+                self.append("))\n")
+            }
+            Axiom::HasKey { .. } => Err(WriteError::Unsupported("complex class expression")),
             Axiom::ClassAssertion {
                 class: ClassExpression::Named(class),
                 individual: Individual::Named(individual),
@@ -528,13 +552,21 @@ impl Encoder {
     ) -> Result<(), WriteError> {
         self.append(keyword)?;
         self.append("(")?;
+        self.iri_operands(operands)?;
+        self.append(")\n")
+    }
+
+    fn iri_operands<'a>(
+        &mut self,
+        operands: impl IntoIterator<Item = &'a Iri<String>>,
+    ) -> Result<(), WriteError> {
         for (index, iri) in operands.into_iter().enumerate() {
             if index != 0 {
                 self.append(" ")?;
             }
             self.iri(iri)?;
         }
-        self.append(")\n")
+        Ok(())
     }
 
     fn class_list(

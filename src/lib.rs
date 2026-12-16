@@ -10,14 +10,15 @@ use std::{collections::BTreeMap, fmt, io, num::NonZeroUsize};
 use iri_rfc3987::Iri;
 use owl_structural_model::{
     Axiom, AxiomAnnotations, ClassExpression, DataRange, Entity, EntityKind, FacetRestriction,
-    Individual, ObjectPropertyChain, ObjectPropertyExpression, OntologyId, OwlLiteral,
-    SubObjectPropertyExpression, UnorderedPair,
+    Individual, KeyProperties, ObjectPropertyChain, ObjectPropertyExpression, OntologyId,
+    OwlLiteral, SubObjectPropertyExpression, UnorderedPair,
 };
 use rdf_winnow::pn::{is_pn_chars, is_pn_chars_base, is_pn_chars_u};
 use tokio::io::AsyncRead;
 
 use lexer::{Lexer, Token};
 
+const KEY_OPERANDS: usize = 1024;
 const DATA_RANGE_DEPTH: usize = 64;
 const DATA_RANGE_NODES: usize = 4096;
 
@@ -95,6 +96,9 @@ pub enum ReadError {
     PropertyChainLimit {
         limit: usize,
     },
+    KeyOperandLimit {
+        limit: usize,
+    },
     PrefixDeclaration,
     UnknownPrefix(String),
     Stopped,
@@ -126,6 +130,9 @@ impl fmt::Display for ReadError {
             }
             Self::ObjectPropertyOperandLimit { limit } => {
                 write!(f, "object property list exceeds {limit} operands")
+            }
+            Self::KeyOperandLimit { limit } => {
+                write!(f, "key exceeds {limit} property operands")
             }
             Self::PropertyChainLimit { limit } => {
                 write!(f, "object property chain exceeds {limit} members")
@@ -421,6 +428,7 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
                         };
                         return Ok(Event::Axiom(Box::new(axiom)));
                     }
+                    "HasKey" => Event::Axiom(Box::new(self.has_key().await?)),
                     "ClassAssertion" => {
                         let class = self.named_expression().await?;
                         let individual = self.named_individual().await?;
@@ -731,6 +739,49 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
                 Ok(OwlLiteral::string(value))
             }
         }
+    }
+
+    async fn has_key(&mut self) -> Result<Axiom, ReadError> {
+        let class = self.named_expression().await?;
+        self.expect(Token::Open, "opening object key group parenthesis")
+            .await?;
+        let mut object_properties = Vec::new();
+        loop {
+            let token = self
+                .required("object property or closing key group parenthesis")
+                .await?;
+            if token == Token::Close {
+                break;
+            }
+            if object_properties.len() == KEY_OPERANDS {
+                return Err(ReadError::KeyOperandLimit {
+                    limit: KEY_OPERANDS,
+                });
+            }
+            object_properties.push(self.expand_property_expression(token).await?);
+        }
+
+        self.expect(Token::Open, "opening data key group parenthesis")
+            .await?;
+        let mut data_properties = Vec::new();
+        let remaining = KEY_OPERANDS - object_properties.len();
+        loop {
+            let token = self
+                .required("data property or closing key group parenthesis")
+                .await?;
+            if token == Token::Close {
+                break;
+            }
+            if data_properties.len() == remaining {
+                return Err(ReadError::KeyOperandLimit {
+                    limit: KEY_OPERANDS,
+                });
+            }
+            data_properties.push(self.expand(token)?);
+        }
+        let properties = KeyProperties::try_new(object_properties, data_properties)
+            .map_err(|_| ReadError::Syntax("at least one key property"))?;
+        Ok(Axiom::has_key(class, properties))
     }
 
     async fn named_expression(&mut self) -> Result<ClassExpression, ReadError> {
