@@ -292,3 +292,159 @@ async fn writer_bounds_nested_annotation_depth_before_emission() {
     writer.write_event(&Event::End).await.unwrap();
     assert_eq!(writer.into_inner(), b"Ontology(\n)\n");
 }
+
+#[tokio::test]
+async fn annotation_axiom_families_keep_subject_roles_and_annotations() {
+    use owl_structural_model::AnnotationSubject;
+
+    let source = br#"Ontology(
+        AnnotationAssertion(Annotation(<urn:source> <urn:m>) <urn:label> _:s "description"@en)
+        AnnotationAssertion(<urn:label> <urn:i> _:s)
+        AnnotationAssertion(<urn:label> <urn:i> <urn:v>)
+        SubAnnotationPropertyOf(<urn:label> <urn:meta>)
+        AnnotationPropertyDomain(<urn:label> <urn:C>)
+        AnnotationPropertyRange(<urn:label> <urn:D>)
+    )"#;
+    let scope = iri("urn:doc");
+    let blank = BlankNodeId::try_new(scope.clone(), "s".to_owned()).unwrap();
+    let property = iri("urn:label");
+    let expected = [
+        Axiom::annotation_assertion(
+            property.clone(),
+            AnnotationSubject::AnonymousIndividual(blank.clone()),
+            AnnotationValue::Literal(OwlLiteral::language_tagged(
+                "description",
+                rdf_structural_model::LanguageTag::try_new("en".to_owned()).unwrap(),
+            )),
+        )
+        .with_annotations(AxiomAnnotations::new(vec![Annotation::new(
+            iri("urn:source"),
+            AnnotationValue::Iri(iri("urn:m")),
+        )])),
+        Axiom::annotation_assertion(
+            property.clone(),
+            AnnotationSubject::Iri(iri("urn:i")),
+            AnnotationValue::AnonymousIndividual(blank),
+        ),
+        Axiom::annotation_assertion(
+            property.clone(),
+            AnnotationSubject::Iri(iri("urn:i")),
+            AnnotationValue::Iri(iri("urn:v")),
+        ),
+        Axiom::sub_annotation_property_of(property.clone(), iri("urn:meta")),
+        Axiom::annotation_property_domain(property.clone(), iri("urn:C")),
+        Axiom::annotation_property_range(property, iri("urn:D")),
+    ]
+    .map(|axiom| Event::Axiom(Box::new(axiom)));
+
+    let mut reader =
+        FunctionalReader::new(source.as_slice(), limits()).with_blank_node_scope(scope.clone());
+    assert!(matches!(
+        reader.next_event().await.unwrap(),
+        Some(Event::Ontology(_))
+    ));
+    for event in &expected {
+        assert_eq!(reader.next_event().await.unwrap().as_ref(), Some(event));
+    }
+    assert_eq!(reader.next_event().await.unwrap(), Some(Event::End));
+
+    let mut writer = FunctionalWriter::new(
+        Vec::new(),
+        WriteLimits {
+            event_bytes: size(4096),
+            prefixes: 0,
+        },
+    );
+    writer
+        .write_event(&Event::Ontology(OntologyId::anonymous()))
+        .await
+        .unwrap();
+    for event in &expected {
+        writer.write_event(event).await.unwrap();
+    }
+    writer.write_event(&Event::End).await.unwrap();
+    let output = writer.into_inner();
+    assert!(str::from_utf8(&output).unwrap().contains(
+        r#"AnnotationAssertion(Annotation(<urn:source> <urn:m>) <urn:label> _:s "description"@en)"#
+    ));
+    let mut reader =
+        FunctionalReader::new(output.as_slice(), limits()).with_blank_node_scope(scope);
+    assert!(matches!(
+        reader.next_event().await.unwrap(),
+        Some(Event::Ontology(_))
+    ));
+    for event in expected {
+        assert_eq!(reader.next_event().await.unwrap(), Some(event));
+    }
+    assert_eq!(reader.next_event().await.unwrap(), Some(Event::End));
+}
+
+#[tokio::test]
+async fn annotation_axioms_reject_wrong_operand_types_and_arity() {
+    for axiom in [
+        r#"AnnotationAssertion(<urn:p> "literal subject" <urn:v>)"#,
+        r#"AnnotationAssertion(<urn:p> <urn:s>)"#,
+        r#"AnnotationAssertion(<urn:p> <urn:s> <urn:v> <urn:extra>)"#,
+        r#"AnnotationPropertyDomain(<urn:p> _:s)"#,
+        r#"AnnotationPropertyRange(<urn:p> "literal range")"#,
+        r#"SubAnnotationPropertyOf(<urn:p> <urn:q> <urn:r>)"#,
+    ] {
+        let source = format!("Ontology({axiom})");
+        let mut reader = FunctionalReader::new(source.as_bytes(), limits())
+            .with_blank_node_scope(iri("urn:doc"));
+        assert!(matches!(
+            reader.next_event().await.unwrap(),
+            Some(Event::Ontology(_))
+        ));
+        assert!(
+            matches!(reader.next_event().await, Err(ReadError::Syntax(_))),
+            "{axiom}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn annotation_assertion_subject_and_value_share_one_document_scope() {
+    use owl_structural_model::AnnotationSubject;
+
+    for axiom in [
+        "AnnotationAssertion(<urn:p> _:s <urn:v>)",
+        "AnnotationAssertion(<urn:p> <urn:s> _:v)",
+    ] {
+        let source = format!("Ontology({axiom})");
+        let mut reader = FunctionalReader::new(source.as_bytes(), limits());
+        assert!(matches!(
+            reader.next_event().await.unwrap(),
+            Some(Event::Ontology(_))
+        ));
+        assert!(matches!(reader.next_event().await,
+            Err(ReadError::Unsupported(reason)) if reason == "anonymous individual requires a document scope"));
+    }
+
+    let s = BlankNodeId::try_new(iri("urn:scope1"), "shared".to_owned()).unwrap();
+    let v = BlankNodeId::try_new(iri("urn:scope2"), "shared".to_owned()).unwrap();
+    let event = Event::Axiom(Box::new(Axiom::annotation_assertion(
+        iri("urn:p"),
+        AnnotationSubject::AnonymousIndividual(s),
+        AnnotationValue::AnonymousIndividual(v),
+    )));
+    let mut writer = FunctionalWriter::new(
+        Vec::new(),
+        WriteLimits {
+            event_bytes: size(4096),
+            prefixes: 0,
+        },
+    );
+    writer
+        .write_event(&Event::Ontology(OntologyId::anonymous()))
+        .await
+        .unwrap();
+    assert!(matches!(
+        writer.write_event(&event).await,
+        Err(owl_functional_codec::WriteError::Unsupported(
+            "multiple anonymous individual scopes in one document"
+        ))
+    ));
+    writer.write_event(&Event::End).await.unwrap();
+    assert_eq!(writer.into_inner(), b"Ontology(\n)\n");
+}

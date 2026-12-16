@@ -2,8 +2,9 @@ use std::{collections::BTreeSet, fmt, io, num::NonZeroUsize};
 
 use iri_rfc3987::Iri;
 use owl_structural_model::{
-    Annotation, AnnotationValue, Axiom, BlankNodeId, BuiltInEntity, ClassExpression, DataRange,
-    EntityKind, Individual, ObjectPropertyExpression, OwlLiteral, SubObjectPropertyExpression,
+    Annotation, AnnotationSubject, AnnotationValue, Axiom, BlankNodeId, BuiltInEntity,
+    ClassExpression, DataRange, EntityKind, Individual, ObjectPropertyExpression, OwlLiteral,
+    SubObjectPropertyExpression,
 };
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 
@@ -275,12 +276,16 @@ impl Encoder {
         }
         self.iri(annotation.property())?;
         self.append(" ")?;
-        match annotation.value() {
-            AnnotationValue::Iri(iri) => self.iri(iri)?,
-            AnnotationValue::Literal(value) => self.literal(value)?,
-            AnnotationValue::AnonymousIndividual(blank) => self.blank(blank)?,
-        }
+        self.annotation_value(annotation.value())?;
         self.append(")")
+    }
+
+    fn annotation_value(&mut self, value: &AnnotationValue) -> Result<(), WriteError> {
+        match value {
+            AnnotationValue::Iri(iri) => self.iri(iri),
+            AnnotationValue::Literal(value) => self.literal(value),
+            AnnotationValue::AnonymousIndividual(blank) => self.blank(blank),
+        }
     }
 
     fn axiom_body(&mut self, axiom: &Axiom) -> Result<(), WriteError> {
@@ -452,6 +457,34 @@ impl Encoder {
                 self.iri_operands(properties.data_properties())?;
                 self.append("))\n")
             }
+            Axiom::AnnotationAssertion {
+                property,
+                subject,
+                value,
+                ..
+            } => {
+                self.append("AnnotationAssertion(")?;
+                self.iri(property)?;
+                self.append(" ")?;
+                match subject {
+                    AnnotationSubject::Iri(iri) => self.iri(iri)?,
+                    AnnotationSubject::AnonymousIndividual(blank) => self.blank(blank)?,
+                }
+                self.append(" ")?;
+                self.annotation_value(value)?;
+                self.append(")\n")
+            }
+            Axiom::SubAnnotationPropertyOf {
+                sub_property,
+                super_property,
+                ..
+            } => self.iri_axiom("SubAnnotationPropertyOf", [sub_property, super_property]),
+            Axiom::AnnotationPropertyDomain {
+                property, domain, ..
+            } => self.iri_axiom("AnnotationPropertyDomain", [property, domain]),
+            Axiom::AnnotationPropertyRange {
+                property, range, ..
+            } => self.iri_axiom("AnnotationPropertyRange", [property, range]),
             Axiom::ClassAssertion {
                 class, individual, ..
             } => {
@@ -491,7 +524,6 @@ impl Encoder {
             | Axiom::TransitiveObjectProperty { property, .. } => {
                 self.property_axiom(axiom.kind().functional_syntax_production(), [property])
             }
-            _ => Err(WriteError::Unsupported("axiom type")),
         }
     }
     fn property_axiom<'a>(
