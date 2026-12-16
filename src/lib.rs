@@ -9,9 +9,9 @@ use std::{collections::BTreeMap, fmt, io, num::NonZeroUsize};
 
 use iri_rfc3987::Iri;
 use owl_structural_model::{
-    Axiom, AxiomAnnotations, ClassExpression, DataRange, Entity, EntityKind, Individual,
-    ObjectPropertyChain, ObjectPropertyExpression, OntologyId, SubObjectPropertyExpression,
-    UnorderedPair,
+    Axiom, AxiomAnnotations, ClassExpression, DataRange, Entity, EntityKind, FacetRestriction,
+    Individual, ObjectPropertyChain, ObjectPropertyExpression, OntologyId, OwlLiteral,
+    SubObjectPropertyExpression, UnorderedPair,
 };
 use rdf_winnow::pn::{is_pn_chars, is_pn_chars_base, is_pn_chars_u};
 use tokio::io::AsyncRead;
@@ -399,34 +399,9 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
                     "DataPropertyAssertion" | "NegativeDataPropertyAssertion" => {
                         let property = self.required_iri().await?;
                         let source = self.named_individual().await?;
-                        let Token::Quoted(value) = self.required("quoted string").await? else {
-                            return Err(ReadError::Syntax("quoted string"));
-                        };
-                        use owl_structural_model::OwlLiteral;
-                        let value = match self
-                            .required("literal suffix or closing parenthesis")
-                            .await?
-                        {
-                            Token::Close => OwlLiteral::string(value),
-                            Token::Datatype => {
-                                let datatype = self.required_iri().await?;
-                                let literal = OwlLiteral::typed(value, datatype)
-                                    .map_err(|_| ReadError::Syntax("typed literal metadata"))?;
-                                self.expect(Token::Close, "closing parenthesis").await?;
-                                literal
-                            }
-                            Token::Language(tag) => {
-                                let tag = rdf_structural_model::LanguageTag::try_new(tag)
-                                    .map_err(|_| ReadError::Syntax("language tag"))?;
-                                self.expect(Token::Close, "closing parenthesis").await?;
-                                OwlLiteral::language_tagged(value, tag)
-                            }
-                            _ => {
-                                return Err(ReadError::Syntax(
-                                    "literal suffix or closing parenthesis",
-                                ));
-                            }
-                        };
+                        let token = self.required("quoted string").await?;
+                        let value = self.literal(token).await?;
+                        self.expect(Token::Close, "closing parenthesis").await?;
                         self.stage = Stage::Axioms;
                         let annotations = AxiomAnnotations::empty();
                         let axiom = if keyword == "NegativeDataPropertyAssertion" {
@@ -661,21 +636,12 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
                         dimension: "nesting levels",
                     });
                 }
-                if nodes == DATA_RANGE_NODES {
-                    return Err(ReadError::DataRangeLimit {
-                        limit: DATA_RANGE_NODES,
-                        dimension: "nodes",
-                    });
-                }
-                nodes += 1;
+                reserve_data_range_node(&mut nodes)?;
                 let operator = match &token {
                     Token::Word(word) => match word.as_str() {
                         "DataIntersectionOf" => Some(RangeOperator::Intersection),
                         "DataUnionOf" => Some(RangeOperator::Union),
                         "DataComplementOf" => Some(RangeOperator::Complement),
-                        "DataOneOf" | "DatatypeRestriction" => {
-                            return Err(ReadError::Unsupported(word.clone()));
-                        }
                         _ => None,
                     },
                     _ => None,
@@ -686,12 +652,84 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
                     frames.push((operator, Vec::new()));
                     continue;
                 }
-                DataRange::datatype(self.expand(token)?)
+                self.range_leaf(token, &mut nodes).await?
             };
             let Some((_, operands)) = frames.last_mut() else {
                 return Ok(range);
             };
             operands.push(range);
+        }
+    }
+
+    async fn range_leaf(
+        &mut self,
+        token: Token,
+        nodes: &mut usize,
+    ) -> Result<DataRange, ReadError> {
+        let Token::Word(name) = &token else {
+            return Ok(DataRange::datatype(self.expand(token)?));
+        };
+        match name.as_str() {
+            "DataOneOf" => {
+                self.expect(Token::Open, "opening enumeration parenthesis")
+                    .await?;
+                let mut literals = Vec::new();
+                loop {
+                    let token = self
+                        .required("literal or closing enumeration parenthesis")
+                        .await?;
+                    if token == Token::Close {
+                        break;
+                    }
+                    reserve_data_range_node(nodes)?;
+                    literals.push(self.literal(token).await?);
+                }
+                DataRange::data_one_of(literals)
+                    .map_err(|_| ReadError::Syntax("at least one enumeration literal"))
+            }
+            "DatatypeRestriction" => {
+                self.expect(Token::Open, "opening restriction parenthesis")
+                    .await?;
+                let datatype = self.required_iri().await?;
+                let mut facets = Vec::new();
+                loop {
+                    let token = self
+                        .required("facet IRI or closing restriction parenthesis")
+                        .await?;
+                    if token == Token::Close {
+                        break;
+                    }
+                    reserve_data_range_node(nodes)?;
+                    let facet = self.expand(token)?;
+                    let token = self.required("facet literal").await?;
+                    facets.push(FacetRestriction::new(facet, self.literal(token).await?));
+                }
+                DataRange::datatype_restriction(datatype, facets)
+                    .map_err(|_| ReadError::Syntax("at least one facet and literal pair"))
+            }
+            _ => Ok(DataRange::datatype(self.expand(token)?)),
+        }
+    }
+
+    async fn literal(&mut self, token: Token) -> Result<OwlLiteral, ReadError> {
+        let Token::Quoted(value) = token else {
+            return Err(ReadError::Syntax("quoted string"));
+        };
+        match self.required("literal suffix or following token").await? {
+            Token::Datatype => {
+                let datatype = self.required_iri().await?;
+                OwlLiteral::typed(value, datatype)
+                    .map_err(|_| ReadError::Syntax("typed literal metadata"))
+            }
+            Token::Language(tag) => {
+                let tag = rdf_structural_model::LanguageTag::try_new(tag)
+                    .map_err(|_| ReadError::Syntax("language tag"))?;
+                Ok(OwlLiteral::language_tagged(value, tag))
+            }
+            token => {
+                self.lookahead = Some(token);
+                Ok(OwlLiteral::string(value))
+            }
         }
     }
 
@@ -715,6 +753,9 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
     }
 
     async fn required(&mut self, expected: &'static str) -> Result<Token, ReadError> {
+        if let Some(token) = self.lookahead.take() {
+            return Ok(token);
+        }
         self.lexer.next().await?.ok_or(ReadError::Syntax(expected))
     }
 
@@ -759,6 +800,17 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
             _ => Err(ReadError::Syntax("IRI")),
         }
     }
+}
+
+fn reserve_data_range_node(nodes: &mut usize) -> Result<(), ReadError> {
+    if *nodes == DATA_RANGE_NODES {
+        return Err(ReadError::DataRangeLimit {
+            limit: DATA_RANGE_NODES,
+            dimension: "nodes",
+        });
+    }
+    *nodes += 1;
+    Ok(())
 }
 
 fn is_iri_token(token: &Token) -> bool {

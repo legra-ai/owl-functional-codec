@@ -92,7 +92,6 @@ async fn data_property_axioms_enforce_arity() {
 #[tokio::test]
 async fn distinguishes_unsupported_productions_from_arity_errors() {
     for (text, unsupported) in [
-        ("DataPropertyRange(<urn:p> DataOneOf(\"x\"))", "DataOneOf"),
         (
             "DataPropertyDomain(<urn:p> ObjectHasSelf(<urn:p>))",
             "ObjectHasSelf",
@@ -289,4 +288,138 @@ async fn writer_rejects_overdeep_range_before_output() {
     ));
     writer.write_event(&Event::End).await.unwrap();
     assert_eq!(writer.into_inner(), b"Ontology(\n)\n");
+}
+
+#[tokio::test]
+async fn literal_enumeration_and_facets_preserve_exact_shared_values() {
+    use owl_structural_model::{FacetRestriction, OwlLiteral};
+    let input = br#"Ontology(DatatypeDefinition(<urn:d> DataUnionOf(DataOneOf(" x " "01"^^xsd:integer "salut"@fr " x ") DatatypeRestriction(xsd:integer xsd:minInclusive "01"^^xsd:integer xsd:maxExclusive "09"^^xsd:integer))))"#;
+    let integer = iri("http://www.w3.org/2001/XMLSchema#integer");
+    let expected = Event::Axiom(Box::new(Axiom::datatype_definition(
+        iri("urn:d"),
+        DataRange::data_union_of(vec![
+            DataRange::data_one_of(vec![
+                OwlLiteral::string(" x "),
+                OwlLiteral::typed("01", integer.clone()).unwrap(),
+                OwlLiteral::language_tagged(
+                    "salut",
+                    rdf_structural_model::LanguageTag::try_new("fr".to_owned()).unwrap(),
+                ),
+                OwlLiteral::string(" x "),
+            ])
+            .unwrap(),
+            DataRange::datatype_restriction(
+                integer.clone(),
+                vec![
+                    FacetRestriction::new(
+                        iri("http://www.w3.org/2001/XMLSchema#minInclusive"),
+                        OwlLiteral::typed("01", integer.clone()).unwrap(),
+                    ),
+                    FacetRestriction::new(
+                        iri("http://www.w3.org/2001/XMLSchema#maxExclusive"),
+                        OwlLiteral::typed("09", integer).unwrap(),
+                    ),
+                ],
+            )
+            .unwrap(),
+        ])
+        .unwrap(),
+    )));
+    let limits = Limits {
+        token_bytes: n(128),
+        prefixes: 0,
+    };
+    let mut reader = FunctionalReader::new(input.as_slice(), limits);
+    assert!(matches!(
+        reader.next_event().await.unwrap(),
+        Some(Event::Ontology(_))
+    ));
+    assert_eq!(reader.next_event().await.unwrap().as_ref(), Some(&expected));
+    assert_eq!(reader.next_event().await.unwrap(), Some(Event::End));
+
+    let mut writer = FunctionalWriter::new(
+        Vec::new(),
+        WriteLimits {
+            event_bytes: n(4096),
+            prefixes: 0,
+        },
+    );
+    writer
+        .write_event(&Event::Ontology(OntologyId::anonymous()))
+        .await
+        .unwrap();
+    writer.write_event(&expected).await.unwrap();
+    writer.write_event(&Event::End).await.unwrap();
+    let output = writer.into_inner();
+    let text = str::from_utf8(&output).unwrap();
+    assert!(text.contains(
+        r#"DataOneOf(" x " "01"^^<http://www.w3.org/2001/XMLSchema#integer> "salut"@fr " x ")"#
+    ));
+    assert!(text.contains(r#"DatatypeRestriction(<http://www.w3.org/2001/XMLSchema#integer> <http://www.w3.org/2001/XMLSchema#minInclusive> "01"^^<http://www.w3.org/2001/XMLSchema#integer> <http://www.w3.org/2001/XMLSchema#maxExclusive> "09"^^<http://www.w3.org/2001/XMLSchema#integer>)"#));
+    let mut reader = FunctionalReader::new(output.as_slice(), limits);
+    assert!(matches!(
+        reader.next_event().await.unwrap(),
+        Some(Event::Ontology(_))
+    ));
+    assert_eq!(reader.next_event().await.unwrap(), Some(expected));
+    assert_eq!(reader.next_event().await.unwrap(), Some(Event::End));
+}
+
+#[tokio::test]
+async fn literal_ranges_require_literals_and_complete_facet_pairs() {
+    for range in [
+        "DataOneOf()",
+        "DataOneOf(<urn:x>)",
+        "DatatypeRestriction(xsd:integer)",
+        "DatatypeRestriction(xsd:integer xsd:minInclusive)",
+        "DatatypeRestriction(xsd:integer xsd:minInclusive <urn:x>)",
+        "DatatypeRestriction(xsd:integer xsd:minInclusive \"1\" xsd:maxExclusive)",
+    ] {
+        let source = format!("Ontology(DataPropertyRange(<urn:p> {range}))");
+        let mut reader = FunctionalReader::new(
+            source.as_bytes(),
+            Limits {
+                token_bytes: n(128),
+                prefixes: 0,
+            },
+        );
+        assert!(matches!(
+            reader.next_event().await.unwrap(),
+            Some(Event::Ontology(_))
+        ));
+        assert!(matches!(
+            reader.next_event().await,
+            Err(ReadError::Syntax(_))
+        ));
+    }
+}
+
+#[tokio::test]
+async fn enumeration_and_facet_lists_share_a_single_nested_node_budget() {
+    use tokio::io::AsyncWriteExt;
+    let partial = format!(
+        r#"Ontology(DatatypeDefinition(<urn:d> DataUnionOf(DataOneOf({}) DatatypeRestriction(<urn:type> {}<urn:f> "#,
+        "\"x\" ".repeat(2048),
+        "<urn:f> \"y\" ".repeat(2045),
+    );
+    let (mut sender, source) = tokio::io::duplex(65_536);
+    sender.write_all(partial.as_bytes()).await.unwrap();
+    let mut reader = FunctionalReader::new(
+        source,
+        Limits {
+            token_bytes: n(128),
+            prefixes: 0,
+        },
+    );
+    assert!(matches!(
+        reader.next_event().await.unwrap(),
+        Some(Event::Ontology(_))
+    ));
+    assert!(matches!(
+        reader.next_event().await,
+        Err(ReadError::DataRangeLimit {
+            limit: 4096,
+            dimension: "nodes"
+        })
+    ));
 }
