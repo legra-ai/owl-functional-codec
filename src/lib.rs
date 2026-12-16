@@ -1,5 +1,6 @@
 //! Asynchronous reader and writer for a subset of OWL 2 Functional-Style Syntax.
 
+mod class_expression;
 mod lexer;
 mod writer;
 
@@ -805,79 +806,6 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
         let properties = KeyProperties::try_new(object_properties, data_properties)
             .map_err(|_| ReadError::Syntax("at least one key property"))?;
         Ok(Axiom::has_key(class, properties))
-    }
-
-    async fn class_expression(&mut self) -> Result<ClassExpression, ReadError> {
-        let token = self.required("class expression").await?;
-        self.class_expression_from(token).await
-    }
-
-    async fn class_expression_from(
-        &mut self,
-        mut token: Token,
-    ) -> Result<ClassExpression, ReadError> {
-        let mut frames: Vec<(BooleanOperator, Vec<ClassExpression>)> = Vec::new();
-        let mut nodes = 0;
-        loop {
-            let expression = if token == Token::Close {
-                let (operator, operands) =
-                    frames.pop().ok_or(ReadError::Syntax("class expression"))?;
-                operator.finish_class(operands)?
-            } else {
-                if matches!(frames.last(), Some((BooleanOperator::Complement, operands)) if !operands.is_empty())
-                {
-                    return Err(ReadError::Syntax("one class complement operand"));
-                }
-                if frames.len() == CLASS_EXPRESSION_DEPTH {
-                    return Err(ReadError::ClassExpressionLimit {
-                        limit: CLASS_EXPRESSION_DEPTH,
-                        dimension: "nesting levels",
-                    });
-                }
-                if nodes == CLASS_EXPRESSION_NODES {
-                    return Err(ReadError::ClassExpressionLimit {
-                        limit: CLASS_EXPRESSION_NODES,
-                        dimension: "nodes",
-                    });
-                }
-                nodes += 1;
-                let operator = match &token {
-                    Token::Word(word) => match word.as_str() {
-                        "ObjectIntersectionOf" => Some(BooleanOperator::Intersection),
-                        "ObjectUnionOf" => Some(BooleanOperator::Union),
-                        "ObjectComplementOf" => Some(BooleanOperator::Complement),
-                        _ => None,
-                    },
-                    _ => None,
-                };
-                if let Some(operator) = operator {
-                    self.expect(Token::Open, "opening class expression parenthesis")
-                        .await?;
-                    frames.push((operator, Vec::new()));
-                    token = self
-                        .required("class operand or closing parenthesis")
-                        .await?;
-                    continue;
-                }
-                self.named_class(token)?
-            };
-            let Some((_, operands)) = frames.last_mut() else {
-                return Ok(expression);
-            };
-            operands.push(expression);
-            token = self
-                .required("class operand or closing parenthesis")
-                .await?;
-        }
-    }
-
-    fn named_class(&self, token: Token) -> Result<ClassExpression, ReadError> {
-        if let Token::Word(keyword) = &token
-            && !keyword.contains(':')
-        {
-            return Err(ReadError::Unsupported(keyword.clone()));
-        }
-        Ok(ClassExpression::named(self.expand(token)?))
     }
 
     async fn required_iri(&mut self) -> Result<Iri<String>, ReadError> {

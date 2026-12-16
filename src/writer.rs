@@ -2,8 +2,8 @@ use std::{collections::BTreeSet, fmt, io, num::NonZeroUsize};
 
 use iri_rfc3987::Iri;
 use owl_structural_model::{
-    Axiom, ClassExpression, DataRange, EntityKind, Individual, ObjectPropertyExpression,
-    OwlLiteral, SubObjectPropertyExpression,
+    Axiom, BuiltInEntity, ClassExpression, DataRange, EntityKind, Individual,
+    ObjectPropertyExpression, OwlLiteral, SubObjectPropertyExpression,
 };
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 
@@ -577,20 +577,82 @@ impl Encoder {
             return Err(WriteError::Unsupported("class expression structure limit"));
         }
         *nodes += 1;
-        let operands = match expression {
-            ClassExpression::Named(iri) => return self.iri(iri),
-            ClassExpression::ObjectUnionOf(operands)
-            | ClassExpression::ObjectIntersectionOf(operands) => operands.as_slice(),
-            ClassExpression::ObjectComplementOf(operand) => std::slice::from_ref(operand.as_ref()),
-            _ => return Err(WriteError::Unsupported("complex class expression")),
-        };
+        if let ClassExpression::Named(iri) = expression {
+            return self.iri(iri);
+        }
         self.append(expression.kind().functional_syntax_production())?;
         self.append("(")?;
-        for (index, operand) in operands.iter().enumerate() {
-            if index != 0 {
-                self.append(" ")?;
+        match expression {
+            ClassExpression::ObjectUnionOf(operands)
+            | ClassExpression::ObjectIntersectionOf(operands) => {
+                for (index, operand) in operands.as_slice().iter().enumerate() {
+                    if index != 0 {
+                        self.append(" ")?;
+                    }
+                    self.class_expression_at(operand, depth + 1, nodes)?;
+                }
             }
-            self.class_expression_at(operand, depth + 1, nodes)?;
+            ClassExpression::ObjectComplementOf(operand) => {
+                self.class_expression_at(operand, depth + 1, nodes)?;
+            }
+            ClassExpression::ObjectOneOf(individuals) => {
+                for (index, individual) in individuals.as_slice().iter().enumerate() {
+                    if *nodes == CLASS_EXPRESSION_NODES {
+                        return Err(WriteError::Unsupported("class expression structure limit"));
+                    }
+                    *nodes += 1;
+                    if index != 0 {
+                        self.append(" ")?;
+                    }
+                    let Individual::Named(iri) = individual else {
+                        return Err(WriteError::Unsupported("anonymous individual"));
+                    };
+                    self.iri(iri)?;
+                }
+            }
+            ClassExpression::ObjectSomeValuesFrom { property, filler }
+            | ClassExpression::ObjectAllValuesFrom { property, filler } => {
+                self.object_property(property)?;
+                self.append(" ")?;
+                self.class_expression_at(filler, depth + 1, nodes)?;
+            }
+            ClassExpression::ObjectHasValue {
+                property,
+                individual: Individual::Named(iri),
+            } => {
+                self.object_property(property)?;
+                self.append(" ")?;
+                self.iri(iri)?;
+            }
+            ClassExpression::ObjectHasValue { .. } => {
+                return Err(WriteError::Unsupported("anonymous individual"));
+            }
+            ClassExpression::ObjectHasSelf { property } => self.object_property(property)?,
+            ClassExpression::ObjectMinCardinality {
+                cardinality,
+                property,
+                filler,
+            }
+            | ClassExpression::ObjectMaxCardinality {
+                cardinality,
+                property,
+                filler,
+            }
+            | ClassExpression::ObjectExactCardinality {
+                cardinality,
+                property,
+                filler,
+            } => {
+                self.append(cardinality.as_str())?;
+                self.append(" ")?;
+                self.object_property(property)?;
+                if !matches!(filler.as_ref(), ClassExpression::Named(iri) if iri.as_str() == BuiltInEntity::Thing.as_str())
+                {
+                    self.append(" ")?;
+                    self.class_expression_at(filler, depth + 1, nodes)?;
+                }
+            }
+            _ => return Err(WriteError::Unsupported("complex class expression")),
         }
         self.append(")")
     }
