@@ -83,3 +83,5 @@ The reader accepts up to 1024 individuals per axiom.
 `EquivalentDataProperties` and `DisjointDataProperties` preserve operand order and repeated occurrences. The reader accepts up to 1024 properties per axiom.
 
 `EquivalentObjectProperties` and `DisjointObjectProperties` preserve operand order and repeats, including inverse expressions. The reader accepts up to 1024 properties per axiom. `NegativeObjectPropertyAssertion` supports named individuals and named or inverse properties.
+
+`HasKey` accepts a named class and separate object and data property groups. One group may be empty, but the key must have at least one property. The groups share a 1024-operand limit. Object properties may be inverse expressions.
