@@ -49,6 +49,7 @@ pub enum ReadError {
     PrefixLimit { limit: usize },
     ClassOperandLimit { limit: usize },
     IndividualOperandLimit { limit: usize },
+    DataPropertyOperandLimit { limit: usize },
     PropertyChainLimit { limit: usize },
     PrefixDeclaration,
     UnknownPrefix(String),
@@ -72,6 +73,9 @@ impl fmt::Display for ReadError {
             }
             Self::IndividualOperandLimit { limit } => {
                 write!(f, "individual list exceeds {limit} operands")
+            }
+            Self::DataPropertyOperandLimit { limit } => {
+                write!(f, "data property list exceeds {limit} operands")
             }
             Self::PropertyChainLimit { limit } => {
                 write!(f, "object property chain exceeds {limit} members")
@@ -277,6 +281,35 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
                             _ => Axiom::functional_data_property(property),
                         };
                         Event::Axiom(Box::new(axiom))
+                    }
+                    "EquivalentDataProperties" | "DisjointDataProperties" => {
+                        const LIMIT: usize = 1024;
+                        let mut properties = Vec::new();
+                        loop {
+                            let token = self
+                                .required("data property or closing parenthesis")
+                                .await?;
+                            if token == Token::Close {
+                                break;
+                            }
+                            if properties.len() == LIMIT {
+                                return Err(ReadError::DataPropertyOperandLimit { limit: LIMIT });
+                            }
+                            if properties.is_empty()
+                                && matches!(&token, Token::Word(word) if word == "Annotation")
+                            {
+                                return Err(ReadError::Unsupported("Annotation".to_owned()));
+                            }
+                            properties.push(self.expand(token)?);
+                        }
+                        let axiom = if keyword == "EquivalentDataProperties" {
+                            Axiom::equivalent_data_properties(properties)
+                        } else {
+                            Axiom::disjoint_data_properties(properties)
+                        }
+                        .map_err(|_| ReadError::Syntax("at least two data property operands"))?;
+                        self.stage = Stage::Axioms;
+                        return Ok(Event::Axiom(Box::new(axiom)));
                     }
                     "SameIndividual" | "DifferentIndividuals" => {
                         let mut individuals = Vec::new();
