@@ -52,3 +52,28 @@ async fn data_assertion_round_trips_escaped_literal() {
     }
     assert_eq!(reader.next_event().await.unwrap(), Some(Event::End));
 }
+
+#[tokio::test]
+async fn assertion_literal_suffixes_survive_round_trip() {
+    let input = br#"Ontology(DataPropertyAssertion(<urn:p> <urn:i> "0042"^^xsd:integer) DataPropertyAssertion(<urn:p> <urn:i> "bonjour"@fr-CA))"#;
+    let mut reader = FunctionalReader::new(
+        input.as_slice(),
+        Limits {
+            token_bytes: n(128),
+            prefixes: 0,
+        },
+    );
+    let mut writer = FunctionalWriter::new(
+        Vec::new(),
+        WriteLimits {
+            event_bytes: n(256),
+            prefixes: 0,
+        },
+    );
+    while let Some(event) = reader.next_event().await.unwrap() {
+        writer.write_event(&event).await.unwrap();
+    }
+    let output = String::from_utf8(writer.into_inner()).unwrap();
+    assert!(output.contains(r#""0042"^^<http://www.w3.org/2001/XMLSchema#integer>"#));
+    assert!(output.contains(r#""bonjour"@fr-CA"#));
+}

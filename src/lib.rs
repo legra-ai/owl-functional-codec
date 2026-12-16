@@ -266,12 +266,38 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
                         let Token::Quoted(value) = self.required("quoted string").await? else {
                             return Err(ReadError::Syntax("quoted string"));
                         };
-                        Event::Axiom(Box::new(Axiom::DataPropertyAssertion {
+                        use owl_structural_model::OwlLiteral;
+                        let value = match self
+                            .required("literal suffix or closing parenthesis")
+                            .await?
+                        {
+                            Token::Close => OwlLiteral::string(value),
+                            Token::Datatype => {
+                                let datatype = self.required_iri().await?;
+                                let literal = OwlLiteral::typed(value, datatype)
+                                    .map_err(|_| ReadError::Syntax("typed literal metadata"))?;
+                                self.expect(Token::Close, "closing parenthesis").await?;
+                                literal
+                            }
+                            Token::Language(tag) => {
+                                let tag = rdf_structural_model::LanguageTag::try_new(tag)
+                                    .map_err(|_| ReadError::Syntax("language tag"))?;
+                                self.expect(Token::Close, "closing parenthesis").await?;
+                                OwlLiteral::language_tagged(value, tag)
+                            }
+                            _ => {
+                                return Err(ReadError::Syntax(
+                                    "literal suffix or closing parenthesis",
+                                ));
+                            }
+                        };
+                        self.stage = Stage::Axioms;
+                        return Ok(Event::Axiom(Box::new(Axiom::DataPropertyAssertion {
                             property,
                             source,
-                            value: owl_structural_model::OwlLiteral::string(value),
+                            value,
                             annotations: AxiomAnnotations::empty(),
-                        }))
+                        })));
                     }
                     "ClassAssertion" => {
                         let class = self.named_expression().await?;
