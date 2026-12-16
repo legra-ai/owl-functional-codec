@@ -2,7 +2,7 @@ use std::{collections::BTreeSet, fmt, io, num::NonZeroUsize};
 
 use iri_rfc3987::Iri;
 use owl_structural_model::{
-    Axiom, ClassExpression, EntityKind, Individual, ObjectPropertyExpression,
+    Axiom, ClassExpression, DataRange, EntityKind, Individual, ObjectPropertyExpression,
     SubObjectPropertyExpression,
 };
 use tokio::io::{AsyncWrite, AsyncWriteExt};
@@ -272,6 +272,28 @@ impl Encoder {
             Axiom::ObjectPropertyDomain { .. } | Axiom::ObjectPropertyRange { .. } => {
                 Err(WriteError::Unsupported("complex class expression"))
             }
+            Axiom::DataPropertyDomain {
+                property,
+                domain: ClassExpression::Named(class),
+                ..
+            } => self.iri_axiom("DataPropertyDomain", property, Some(class)),
+            Axiom::DataPropertyRange {
+                property,
+                range: DataRange::Datatype(datatype),
+                ..
+            } => self.iri_axiom("DataPropertyRange", property, Some(datatype)),
+            Axiom::FunctionalDataProperty { property, .. } => {
+                self.iri_axiom("FunctionalDataProperty", property, None)
+            }
+            Axiom::SubDataPropertyOf {
+                sub_property,
+                super_property,
+                ..
+            } => self.iri_axiom("SubDataPropertyOf", sub_property, Some(super_property)),
+            Axiom::DataPropertyDomain { .. } => {
+                Err(WriteError::Unsupported("complex class expression"))
+            }
+            Axiom::DataPropertyRange { .. } => Err(WriteError::Unsupported("compound data range")),
             Axiom::SameIndividual { individuals, .. }
             | Axiom::DifferentIndividuals { individuals, .. } => {
                 let keyword = axiom.kind().functional_syntax_production();
@@ -409,6 +431,22 @@ impl Encoder {
                 self.append(")")
             }
         }
+    }
+
+    fn iri_axiom(
+        &mut self,
+        keyword: &str,
+        first: &Iri<String>,
+        second: Option<&Iri<String>>,
+    ) -> Result<(), WriteError> {
+        self.append(keyword)?;
+        self.append("(")?;
+        self.iri(first)?;
+        if let Some(iri) = second {
+            self.append(" ")?;
+            self.iri(iri)?;
+        }
+        self.append(")\n")
     }
 
     fn class_list(

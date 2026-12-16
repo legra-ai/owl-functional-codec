@@ -77,3 +77,5 @@ named individuals, preserving source order and repeated occurrences.
 The reader accepts up to 1024 individuals per axiom.
 
 `DataPropertyAssertion` and `NegativeDataPropertyAssertion` support named properties and named individuals. Values can be plain strings, typed literals, or language-tagged strings.
+
+`DataPropertyDomain`, `DataPropertyRange`, `FunctionalDataProperty`, and `SubDataPropertyOf` support named operands. Domains use named classes and ranges use named datatypes. Compound expressions and axiom annotations return unsupported errors.
