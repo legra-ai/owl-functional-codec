@@ -260,6 +260,19 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
                         self.stage = Stage::Axioms;
                         return Ok(Event::Axiom(Box::new(axiom)));
                     }
+                    "DataPropertyAssertion" => {
+                        let property = self.required_iri().await?;
+                        let source = self.named_individual().await?;
+                        let Token::Quoted(value) = self.required("quoted string").await? else {
+                            return Err(ReadError::Syntax("quoted string"));
+                        };
+                        Event::Axiom(Box::new(Axiom::DataPropertyAssertion {
+                            property,
+                            source,
+                            value: owl_structural_model::OwlLiteral::string(value),
+                            annotations: AxiomAnnotations::empty(),
+                        }))
+                    }
                     "ClassAssertion" => {
                         let class = self.named_expression().await?;
                         let individual = self.named_individual().await?;

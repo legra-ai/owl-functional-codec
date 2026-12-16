@@ -288,6 +288,27 @@ impl Encoder {
                 }
                 self.append(")\n")
             }
+            Axiom::DataPropertyAssertion {
+                property,
+                source: Individual::Named(source),
+                value,
+                ..
+            } if value.metadata().datatype().as_str()
+                == "http://www.w3.org/2001/XMLSchema#string" =>
+            {
+                self.append("DataPropertyAssertion(")?;
+                self.iri(property)?;
+                self.append(" ")?;
+                self.iri(source)?;
+                self.append(" \"")?;
+                for ch in value.lexical().chars() {
+                    if matches!(ch, '\\' | '"') {
+                        self.append("\\")?;
+                    }
+                    self.append(ch.encode_utf8(&mut [0; 4]))?;
+                }
+                self.append("\")\n")
+            }
             Axiom::ClassAssertion {
                 class: ClassExpression::Named(class),
                 individual: Individual::Named(individual),
