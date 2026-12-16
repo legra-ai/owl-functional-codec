@@ -3,11 +3,12 @@
 mod annotation;
 mod class_expression;
 mod lexer;
+mod prefixes;
 mod writer;
 
 pub use writer::{FunctionalWriter, WriteError, WriteLimits};
 
-use std::{collections::BTreeMap, fmt, io, num::NonZeroUsize};
+use std::{fmt, io, num::NonZeroUsize};
 
 use iri_rfc3987::Iri;
 use owl_structural_model::{
@@ -15,10 +16,10 @@ use owl_structural_model::{
     EntityKind, FacetRestriction, Individual, KeyProperties, ObjectPropertyChain,
     ObjectPropertyExpression, OntologyId, OwlLiteral, SubObjectPropertyExpression, UnorderedPair,
 };
-use rdf_winnow::pn::{is_pn_chars, is_pn_chars_base, is_pn_chars_u};
 use tokio::io::AsyncRead;
 
 use lexer::{Lexer, Token};
+use prefixes::{PrefixRejection, PrefixTable};
 
 const AXIOM_OPERANDS: usize = 1024;
 const KEY_OPERANDS: usize = 1024;
@@ -208,7 +209,7 @@ pub struct FunctionalReader<R> {
     limits: Limits,
     class_operand_limit: usize,
     property_chain_limit: usize,
-    prefixes: BTreeMap<String, Iri<String>>,
+    prefixes: PrefixTable,
     lookahead: Option<Token>,
     blank_scope: Option<Iri<String>>,
     stage: Stage,
@@ -224,7 +225,7 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
             limits,
             class_operand_limit: AXIOM_OPERANDS,
             property_chain_limit: AXIOM_OPERANDS,
-            prefixes: BTreeMap::new(),
+            prefixes: PrefixTable::with_standard(limits.prefixes),
             lookahead: None,
             blank_scope: None,
             stage: Stage::Prefixes,
@@ -554,17 +555,15 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
             return Err(ReadError::PrefixDeclaration);
         };
         let name = name.strip_suffix(':').ok_or(ReadError::PrefixDeclaration)?;
-        if !valid_prefix(name)
-            || standard_prefix(name).is_some()
-            || self.prefixes.contains_key(name)
-        {
-            return Err(ReadError::PrefixDeclaration);
-        }
-        if self.prefixes.len() == self.limits.prefixes {
-            return Err(ReadError::PrefixLimit {
-                limit: self.limits.prefixes,
-            });
-        }
+        let label = self
+            .prefixes
+            .admit(name)
+            .map_err(|rejection| match rejection {
+                PrefixRejection::Declaration => ReadError::PrefixDeclaration,
+                PrefixRejection::Limit => ReadError::PrefixLimit {
+                    limit: self.limits.prefixes,
+                },
+            })?;
         self.expect(Token::Equals, "prefix equals sign").await?;
         let Token::FullIri(namespace) = self.required("full namespace IRI").await? else {
             return Err(ReadError::Syntax("full namespace IRI"));
@@ -572,7 +571,7 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
         let namespace = checked_iri(namespace)?;
         self.expect(Token::Close, "closing prefix parenthesis")
             .await?;
-        self.prefixes.insert(name.to_owned(), namespace.clone());
+        self.prefixes.bind(label, namespace.clone());
         Ok(Event::Prefix {
             name: name.to_owned(),
             namespace,
@@ -650,7 +649,7 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
         if let Token::Word(word) = &token
             && let Some(label) = word.strip_prefix("_:")
         {
-            if !valid_local(label) {
+            if !PrefixTable::valid_local(label) {
                 return Err(ReadError::Syntax("SPARQL 1.0 blank node label"));
             }
             let scope = self.blank_scope.as_ref().ok_or_else(|| {
@@ -911,33 +910,7 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
     fn expand(&self, token: Token) -> Result<Iri<String>, ReadError> {
         match token {
             Token::FullIri(iri) => checked_iri(iri),
-            Token::Word(name) => {
-                let (prefix, local) = name
-                    .split_once(':')
-                    .ok_or(ReadError::Syntax("abbreviated IRI"))?;
-                if !valid_prefix(prefix) || !valid_local(local) {
-                    return Err(ReadError::Syntax("SPARQL 1.0 abbreviated IRI"));
-                }
-                let namespace = standard_prefix(prefix)
-                    .or_else(|| self.prefixes.get(prefix).map(Iri::as_str))
-                    .ok_or_else(|| ReadError::UnknownPrefix(prefix.to_owned()))?;
-                if local.len()
-                    > self
-                        .limits
-                        .token_bytes
-                        .get()
-                        .saturating_sub(namespace.len())
-                    || namespace.len() > self.limits.token_bytes.get()
-                {
-                    return Err(ReadError::TokenLimit {
-                        limit: self.limits.token_bytes.get(),
-                    });
-                }
-                let mut expanded = String::with_capacity(namespace.len() + local.len());
-                expanded.push_str(namespace);
-                expanded.push_str(local);
-                checked_iri(expanded)
-            }
+            Token::Word(name) => self.prefixes.expand(&name, self.limits.token_bytes.get()),
             _ => Err(ReadError::Syntax("IRI")),
         }
     }
@@ -960,31 +933,6 @@ fn is_iri_token(token: &Token) -> bool {
 
 fn checked_iri(iri: String) -> Result<Iri<String>, ReadError> {
     Iri::parse_owned(iri).map_err(|_| ReadError::Syntax("absolute RFC 3987 IRI"))
-}
-
-fn valid_prefix(prefix: &str) -> bool {
-    prefix.is_empty() || valid_name(prefix, is_pn_chars_base)
-}
-
-fn valid_local(local: &str) -> bool {
-    valid_name(local, |ch| is_pn_chars_u(ch) || ch.is_ascii_digit())
-}
-
-fn valid_name(name: &str, valid_start: impl FnOnce(char) -> bool) -> bool {
-    let mut chars = name.chars();
-    chars.next().is_some_and(valid_start)
-        && !name.ends_with('.')
-        && chars.all(|ch| is_pn_chars(ch) || ch == '.')
-}
-
-fn standard_prefix(prefix: &str) -> Option<&'static str> {
-    match prefix {
-        "rdf" => Some("http://www.w3.org/1999/02/22-rdf-syntax-ns#"),
-        "rdfs" => Some("http://www.w3.org/2000/01/rdf-schema#"),
-        "owl" => Some("http://www.w3.org/2002/07/owl#"),
-        "xsd" => Some("http://www.w3.org/2001/XMLSchema#"),
-        _ => None,
-    }
 }
 
 type PropertyAxiomBuilder = fn(ObjectPropertyExpression) -> Axiom;

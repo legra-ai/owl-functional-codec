@@ -52,7 +52,13 @@ axioms. `AnnotationAssertion`, `SubAnnotationPropertyOf`,
 axiom annotations. Annotation assertions accept IRI or scoped anonymous
 subjects and IRI, literal, or scoped anonymous values.
 
-`FunctionalWriter` accepts the same events, emits absolute IRIs, and writes
+`FunctionalWriter` accepts the same events and writes each IRI as an
+abbreviated IRI with the longest declared prefix whose local part is a
+SPARQL 1.0 `PN_LOCAL`, or as a full `<IRI>` otherwise. It never abbreviates
+with the undeclared standard prefixes. Prefix declaration, expansion and
+abbreviation use the `PrefixMap` of
+[`iri-namespace`](https://crates.io/crates/iri-namespace) with
+`NameSyntax::OwlFunctional`. The writer writes
 all six declaration forms and the reader's class and property axioms, preserving
 the source order and repeated list operands in the shared model.
 It buffers one bounded UTF-8 event and awaits the Tokio sink before accepting
