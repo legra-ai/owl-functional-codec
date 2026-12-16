@@ -44,8 +44,11 @@ Each expression is limited to 64 levels and 4096 nodes, including
 enumeration members, data property lists and nested data ranges.
 Supported axioms accept leading annotations, including nested annotations
 and scoped anonymous values. Each axiom's annotations share a limit of 64
-nesting levels and 4096 annotation nodes. Ontology annotations and the
-annotation assertion axiom family remain unsupported.
+nesting levels and 4096 annotation nodes. `AnnotationAssertion`, `SubAnnotationPropertyOf`,
+`AnnotationPropertyDomain`, and `AnnotationPropertyRange` use the same
+axiom annotations. Annotation assertions accept IRI or scoped anonymous
+subjects and IRI, literal, or scoped anonymous values. Ontology annotations
+remain unsupported.
 
 `FunctionalWriter` accepts the same events, emits absolute IRIs, and writes
 all six declaration forms and the reader's class and property axioms, preserving

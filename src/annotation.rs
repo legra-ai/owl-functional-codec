@@ -1,4 +1,6 @@
-use owl_structural_model::{Annotation, AnnotationValue, AxiomAnnotations, Individual};
+use owl_structural_model::{
+    Annotation, AnnotationSubject, AnnotationValue, Axiom, AxiomAnnotations, Individual,
+};
 use tokio::io::AsyncRead;
 
 use super::{ANNOTATION_DEPTH, ANNOTATION_NODES, FunctionalReader, ReadError, Token};
@@ -51,6 +53,16 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
             };
             parent.push(annotation);
         }
+    }
+
+    pub(super) async fn annotation_assertion(&mut self) -> Result<Axiom, ReadError> {
+        let property = self.required_iri().await?;
+        let subject = match self.individual().await? {
+            Individual::Named(iri) => AnnotationSubject::Iri(iri),
+            Individual::Anonymous(blank) => AnnotationSubject::AnonymousIndividual(blank),
+        };
+        let value = self.annotation_value().await?;
+        Ok(Axiom::annotation_assertion(property, subject, value))
     }
 
     async fn annotation_value(&mut self) -> Result<AnnotationValue, ReadError> {

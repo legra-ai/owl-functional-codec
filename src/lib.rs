@@ -468,6 +468,25 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
                         Event::Axiom(Box::new(axiom))
                     }
                     "HasKey" => Event::Axiom(Box::new(self.has_key().await?)),
+                    "AnnotationAssertion" => {
+                        Event::Axiom(Box::new(self.annotation_assertion().await?))
+                    }
+                    "SubAnnotationPropertyOf"
+                    | "AnnotationPropertyDomain"
+                    | "AnnotationPropertyRange" => {
+                        let property = self.required_iri().await?;
+                        let target = self.required_iri().await?;
+                        let axiom = match keyword.as_str() {
+                            "SubAnnotationPropertyOf" => {
+                                Axiom::sub_annotation_property_of(property, target)
+                            }
+                            "AnnotationPropertyDomain" => {
+                                Axiom::annotation_property_domain(property, target)
+                            }
+                            _ => Axiom::annotation_property_range(property, target),
+                        };
+                        Event::Axiom(Box::new(axiom))
+                    }
                     "ClassAssertion" => {
                         let class = self.class_expression().await?;
                         let individual = self.individual().await?;

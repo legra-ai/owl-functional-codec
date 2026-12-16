@@ -104,7 +104,7 @@ async fn checks_prefix_definitions_and_bounds_retained_prefix_state() {
 #[tokio::test]
 async fn refuses_unimplemented_axioms_late_imports_and_trailing_content() {
     let mut reader = FunctionalReader::new(
-        b"Ontology(AnnotationAssertion(rdfs:label <urn:p> \"name\"))".as_slice(),
+        b"Ontology(Annotation(rdfs:label \"name\"))".as_slice(),
         limits(128, 1),
     );
     assert!(matches!(

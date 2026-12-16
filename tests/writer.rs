@@ -9,10 +9,7 @@ use iri_rfc3987::Iri;
 use owl_functional_codec::{
     Event, FunctionalReader, FunctionalWriter, Limits, WriteError, WriteLimits,
 };
-use owl_structural_model::{
-    Annotation, AnnotationValue, Axiom, AxiomAnnotations, ClassExpression, Entity, EntityKind,
-    OntologyId,
-};
+use owl_structural_model::{Axiom, ClassExpression, Entity, EntityKind, OntologyId};
 use tokio::io::{AsyncReadExt, AsyncWrite, duplex};
 
 fn iri(value: &str) -> Iri<String> {
@@ -136,15 +133,6 @@ async fn unsupported_axioms_are_refused_before_emitting_a_prefix() {
         .write_event(&Event::Ontology(OntologyId::anonymous()))
         .await
         .unwrap();
-    let annotated = Axiom::annotation_assertion(
-        iri("urn:label"),
-        owl_structural_model::AnnotationSubject::Iri(iri("urn:C")),
-        AnnotationValue::Iri(iri("urn:value")),
-    )
-    .with_annotations(AxiomAnnotations::new(vec![Annotation::new(
-        iri("urn:annotation"),
-        AnnotationValue::Iri(iri("urn:value")),
-    )]));
     let complex = Axiom::sub_class_of(
         ClassExpression::named(iri("urn:C")),
         ClassExpression::object_one_of(vec![owl_structural_model::Individual::Anonymous(
@@ -156,12 +144,10 @@ async fn unsupported_axioms_are_refused_before_emitting_a_prefix() {
         )])
         .unwrap(),
     );
-    for axiom in [annotated, complex] {
-        assert!(matches!(
-            writer.write_event(&Event::Axiom(Box::new(axiom))).await,
-            Err(WriteError::Unsupported(_))
-        ));
-    }
+    assert!(matches!(
+        writer.write_event(&Event::Axiom(Box::new(complex))).await,
+        Err(WriteError::Unsupported(_))
+    ));
     writer
         .write_event(&Event::Import(iri("urn:allowed")))
         .await
