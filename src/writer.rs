@@ -272,6 +272,22 @@ impl Encoder {
             Axiom::ObjectPropertyDomain { .. } | Axiom::ObjectPropertyRange { .. } => {
                 Err(WriteError::Unsupported("complex class expression"))
             }
+            Axiom::SameIndividual { individuals, .. }
+            | Axiom::DifferentIndividuals { individuals, .. } => {
+                let keyword = axiom.kind().functional_syntax_production();
+                self.append(keyword)?;
+                self.append("(")?;
+                for (index, individual) in individuals.as_slice().iter().enumerate() {
+                    let Individual::Named(iri) = individual else {
+                        return Err(WriteError::Unsupported("anonymous individual"));
+                    };
+                    if index != 0 {
+                        self.append(" ")?;
+                    }
+                    self.iri(iri)?;
+                }
+                self.append(")\n")
+            }
             Axiom::ClassAssertion {
                 class: ClassExpression::Named(class),
                 individual: Individual::Named(individual),
