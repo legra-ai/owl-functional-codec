@@ -286,7 +286,7 @@ async fn writer_bounds_nested_annotation_depth_before_emission() {
     assert!(matches!(
         writer.write_event(&event).await,
         Err(owl_functional_codec::WriteError::Unsupported(
-            "axiom annotation structure limit"
+            "annotation structure limit"
         ))
     ));
     writer.write_event(&Event::End).await.unwrap();

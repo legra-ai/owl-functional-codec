@@ -19,7 +19,7 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
         }
     }
 
-    async fn annotation(&mut self, nodes: &mut usize) -> Result<Annotation, ReadError> {
+    pub(super) async fn annotation(&mut self, nodes: &mut usize) -> Result<Annotation, ReadError> {
         reserve_annotation(nodes)?;
         self.expect(Token::Open, "opening annotation parenthesis")
             .await?;
