@@ -36,9 +36,13 @@ axioms. Object restrictions support some and all values, has value, has self,
 and minimum, maximum and exact cardinalities. The codec also supports
 `ObjectOneOf` with named individuals. An unqualified object cardinality
 uses `owl:Thing` in the shared model. The writer omits that filler.
+Data restrictions support some and all values, has value, and minimum,
+maximum and exact cardinalities. Property lists retain order and repeated
+positions. Datatype arity is a semantic validation concern. An unqualified
+data cardinality uses `rdfs:Literal` in the model and omits it in output.
 Each expression is limited to 64 levels and 4096 nodes, including
-enumeration members. Data property class restrictions, anonymous individuals
-and axiom annotations remain unsupported.
+enumeration members, data property lists and nested data ranges.
+Anonymous individuals and axiom annotations remain unsupported.
 
 `FunctionalWriter` accepts the same events, emits absolute IRIs, and writes
 all six declaration forms and the reader's class and property axioms, preserving

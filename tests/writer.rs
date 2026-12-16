@@ -144,10 +144,10 @@ async fn unsupported_axioms_are_refused_before_emitting_a_prefix() {
     );
     let complex = Axiom::sub_class_of(
         ClassExpression::named(iri("urn:C")),
-        ClassExpression::data_has_value(
-            iri("urn:p"),
-            owl_structural_model::OwlLiteral::string("x"),
-        ),
+        ClassExpression::object_one_of(vec![owl_structural_model::Individual::Anonymous(
+            owl_structural_model::BlankNodeId::try_new(iri("urn:scope"), "i".to_owned()).unwrap(),
+        )])
+        .unwrap(),
     );
     for axiom in [annotated, complex] {
         assert!(matches!(
