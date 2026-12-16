@@ -16,7 +16,7 @@ defaults to at most 1024 members, configurable with
 `with_property_chain_limit`. The two object property domain and range
 axioms accept a named or inverse property and a supported class expression.
 `ClassAssertion` accepts a supported class expression and a named individual.
-`ObjectPropertyAssertion` accepts named individuals and a named or inverse
+`ObjectPropertyAssertion` accepts individuals and a named or inverse
 property, preserving subject and object positions. It returns ontology IDs and
 axioms from `owl-structural-model` and leaves import retrieval to the caller.
 
@@ -34,7 +34,7 @@ Named and nested `ObjectIntersectionOf`, `ObjectUnionOf`, and
 `ObjectComplementOf` class operands share a parser and writer across
 axioms. Object restrictions support some and all values, has value, has self,
 and minimum, maximum and exact cardinalities. The codec also supports
-`ObjectOneOf` with named individuals. An unqualified object cardinality
+`ObjectOneOf` with named or scoped anonymous individuals. An unqualified object cardinality
 uses `owl:Thing` in the shared model. The writer omits that filler.
 Data restrictions support some and all values, has value, and minimum,
 maximum and exact cardinalities. Property lists retain order and repeated
@@ -42,7 +42,7 @@ positions. Datatype arity is a semantic validation concern. An unqualified
 data cardinality uses `rdfs:Literal` in the model and omits it in output.
 Each expression is limited to 64 levels and 4096 nodes, including
 enumeration members, data property lists and nested data ranges.
-Anonymous individuals and axiom annotations remain unsupported.
+Axiom annotations remain unsupported.
 
 `FunctionalWriter` accepts the same events, emits absolute IRIs, and writes
 all six declaration forms and the reader's class and property axioms, preserving
@@ -81,16 +81,24 @@ These are implementation targets. Conformance will be reported with test evidenc
 
 See the [OWL ecosystem map](https://github.com/legra-ai/owl-structural-model/blob/main/ECOSYSTEM.md).
 
-The codec reads and writes SameIndividual and DifferentIndividuals with
-named individuals, preserving source order and repeated occurrences.
+The codec reads and writes SameIndividual and DifferentIndividuals, preserving
+source order and repeated occurrences.
 The reader accepts up to 1024 individuals per axiom.
 
-`DataPropertyAssertion` and `NegativeDataPropertyAssertion` support named properties and named individuals. Values can be plain strings, typed literals, or language-tagged strings.
+`DataPropertyAssertion` and `NegativeDataPropertyAssertion` support named properties and individuals. Values can be plain strings, typed literals, or language-tagged strings.
 
 `DataPropertyDomain`, `DataPropertyRange`, `FunctionalDataProperty`, and `SubDataPropertyOf` support named operands. Domains use the supported class-expression grammar. DataPropertyRange and DatatypeDefinition support named datatypes and nested DataUnionOf, DataIntersectionOf, and DataComplementOf. Reader and writer bound each data range to 64 levels and 4096 nodes. DataOneOf and DatatypeRestriction share the literal codec, retaining exact lexical forms and facet IRIs. Each enumeration value or facet/literal pair counts toward the 4096-node budget. Axiom annotations remain unsupported.
 
 `EquivalentDataProperties` and `DisjointDataProperties` preserve operand order and repeated occurrences. The reader accepts up to 1024 properties per axiom.
 
-`EquivalentObjectProperties` and `DisjointObjectProperties` preserve operand order and repeats, including inverse expressions. The reader accepts up to 1024 properties per axiom. `NegativeObjectPropertyAssertion` supports named individuals and named or inverse properties.
+`EquivalentObjectProperties` and `DisjointObjectProperties` preserve operand order and repeats, including inverse expressions. The reader accepts up to 1024 properties per axiom. `NegativeObjectPropertyAssertion` supports individuals and named or inverse properties.
 
 `HasKey` accepts a supported class expression and separate object and data property groups. One group may be empty, but the key must have at least one property. The groups share a 1024-operand limit. Object properties may be inverse expressions.
+
+Anonymous individuals require a caller-owned scope supplied through
+`FunctionalReader::with_blank_node_scope`. Equal labels refer to the same
+individual within that scope. The reader validates the OWL 2 node-ID syntax
+against SPARQL 1.0 blank node labels and bounds the supplied scope by the
+token byte limit. The writer emits labels without their scope and requires
+all anonymous individuals in a document to share one scope. It validates
+labels and scope consistency before emitting an event.

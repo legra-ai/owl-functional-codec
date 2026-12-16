@@ -10,9 +10,9 @@ use std::{collections::BTreeMap, fmt, io, num::NonZeroUsize};
 
 use iri_rfc3987::Iri;
 use owl_structural_model::{
-    Axiom, AxiomAnnotations, ClassExpression, DataRange, Entity, EntityKind, FacetRestriction,
-    Individual, KeyProperties, ObjectPropertyChain, ObjectPropertyExpression, OntologyId,
-    OwlLiteral, SubObjectPropertyExpression, UnorderedPair,
+    Axiom, AxiomAnnotations, BlankNodeId, ClassExpression, DataRange, Entity, EntityKind,
+    FacetRestriction, Individual, KeyProperties, ObjectPropertyChain, ObjectPropertyExpression,
+    OntologyId, OwlLiteral, SubObjectPropertyExpression, UnorderedPair,
 };
 use rdf_winnow::pn::{is_pn_chars, is_pn_chars_base, is_pn_chars_u};
 use tokio::io::AsyncRead;
@@ -197,6 +197,7 @@ pub struct FunctionalReader<R> {
     property_chain_limit: usize,
     prefixes: BTreeMap<String, Iri<String>>,
     lookahead: Option<Token>,
+    blank_scope: Option<Iri<String>>,
     stage: Stage,
     stopped: bool,
 }
@@ -212,6 +213,7 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
             property_chain_limit: 1024,
             prefixes: BTreeMap::new(),
             lookahead: None,
+            blank_scope: None,
             stage: Stage::Prefixes,
             stopped: false,
         }
@@ -228,6 +230,16 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
     /// The default is 1024.
     pub fn with_property_chain_limit(mut self, limit: NonZeroUsize) -> Self {
         self.property_chain_limit = limit.get();
+        self
+    }
+
+    /// Set the application-owned document scope used for anonymous individuals.
+    ///
+    /// The scope is independent of the ontology IRI. Use a distinct scope
+    /// for each independently parsed document.
+    #[must_use]
+    pub fn with_blank_node_scope(mut self, scope: Iri<String>) -> Self {
+        self.blank_scope = Some(scope);
         self
     }
 
@@ -427,7 +439,7 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
                     }
                     "DataPropertyAssertion" | "NegativeDataPropertyAssertion" => {
                         let property = self.required_iri().await?;
-                        let source = self.named_individual().await?;
+                        let source = self.individual().await?;
                         let token = self.required("quoted string").await?;
                         let value = self.literal(token).await?;
                         self.expect(Token::Close, "closing parenthesis").await?;
@@ -453,13 +465,13 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
                     "HasKey" => Event::Axiom(Box::new(self.has_key().await?)),
                     "ClassAssertion" => {
                         let class = self.class_expression().await?;
-                        let individual = self.named_individual().await?;
+                        let individual = self.individual().await?;
                         Event::Axiom(Box::new(Axiom::class_assertion(class, individual)))
                     }
                     "ObjectPropertyAssertion" | "NegativeObjectPropertyAssertion" => {
                         let property = self.object_property_expression().await?;
-                        let source = self.named_individual().await?;
-                        let target = self.named_individual().await?;
+                        let source = self.individual().await?;
+                        let target = self.individual().await?;
                         let axiom = if keyword == "ObjectPropertyAssertion" {
                             Axiom::object_property_assertion(property, source, target)
                         } else {
@@ -581,14 +593,28 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
             .map_err(|_| ReadError::Syntax("at least two object property chain members"))
     }
 
-    async fn named_individual(&mut self) -> Result<Individual, ReadError> {
-        let token = self.required("named individual").await?;
+    async fn individual(&mut self) -> Result<Individual, ReadError> {
+        let token = self.required("individual").await?;
         self.expand_individual(token)
     }
 
     fn expand_individual(&self, token: Token) -> Result<Individual, ReadError> {
-        if matches!(&token, Token::Word(word) if word.starts_with("_:")) {
-            return Err(ReadError::Unsupported("anonymous individual".into()));
+        if let Token::Word(word) = &token
+            && let Some(label) = word.strip_prefix("_:")
+        {
+            if !valid_local(label) {
+                return Err(ReadError::Syntax("SPARQL 1.0 blank node label"));
+            }
+            let scope = self.blank_scope.as_ref().ok_or_else(|| {
+                ReadError::Unsupported("anonymous individual requires a document scope".to_owned())
+            })?;
+            let limit = self.limits.token_bytes.get();
+            if scope.as_str().len() > limit {
+                return Err(ReadError::TokenLimit { limit });
+            }
+            return BlankNodeId::try_new(scope.clone(), label.to_owned())
+                .map(Individual::Anonymous)
+                .map_err(|_| ReadError::Syntax("blank node identity"));
         }
         self.expand(token).map(Individual::Named)
     }

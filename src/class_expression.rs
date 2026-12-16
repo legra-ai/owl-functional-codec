@@ -210,7 +210,7 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
             "ObjectHasValue" | "ObjectHasSelf" => {
                 let property = self.object_property_expression().await?;
                 let expression = if keyword == "ObjectHasValue" {
-                    ClassExpression::object_has_value(property, self.named_individual().await?)
+                    ClassExpression::object_has_value(property, self.individual().await?)
                 } else {
                     ClassExpression::object_has_self(property)
                 };
