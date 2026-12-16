@@ -12,10 +12,10 @@ categories = ["parser-implementations", "encoding"]
 include = ["/src", "/tests", "/Cargo.toml", "/Cargo.lock", "/README.md", "/LICENSE"]
 
 [dependencies]
+iri-namespace = "0.2.25"
 iri-rfc3987 = "0.3.21"
 owl-structural-model = "2.3.28"
 rdf-structural-model = "0.7.32"
-rdf-winnow = "0.1.2"
 tokio = { version = "1", features = ["io-util"] }
 
 [dev-dependencies]

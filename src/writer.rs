@@ -1,4 +1,4 @@
-use std::{collections::BTreeSet, fmt, io, num::NonZeroUsize};
+use std::{fmt, io, num::NonZeroUsize};
 
 use iri_rfc3987::Iri;
 use owl_structural_model::{
@@ -10,7 +10,8 @@ use tokio::io::{AsyncWrite, AsyncWriteExt};
 
 use crate::{
     ANNOTATION_DEPTH, ANNOTATION_NODES, AXIOM_OPERANDS, EXPRESSION_DEPTH, EXPRESSION_NODES, Event,
-    KEY_OPERANDS, Stage, standard_prefix, valid_local, valid_prefix,
+    KEY_OPERANDS, Stage,
+    prefixes::{PrefixRejection, PrefixTable},
 };
 
 /// Limits on one UTF-8 event and the prefix names retained before the header.
@@ -90,7 +91,7 @@ pub struct FunctionalWriter<W> {
     class_operand_limit: usize,
     property_chain_limit: usize,
     stage: Stage,
-    prefixes: BTreeSet<String>,
+    prefixes: PrefixTable,
     blank_scope: Option<Iri<String>>,
     stopped: bool,
 }
@@ -103,7 +104,7 @@ impl<W: AsyncWrite + Unpin> FunctionalWriter<W> {
             class_operand_limit: AXIOM_OPERANDS,
             property_chain_limit: AXIOM_OPERANDS,
             stage: Stage::Prefixes,
-            prefixes: BTreeSet::new(),
+            prefixes: PrefixTable::empty(limits.prefixes),
             blank_scope: None,
             stopped: false,
         }
@@ -135,25 +136,26 @@ impl<W: AsyncWrite + Unpin> FunctionalWriter<W> {
             limit: self.limits.event_bytes.get(),
             reserved: 0,
             blank_scope: self.blank_scope.clone(),
+            prefixes: &self.prefixes,
         };
+        let mut declared = None;
         let next = match (&self.stage, event) {
             (Stage::Prefixes, Event::Prefix { name, namespace }) => {
                 output.append("Prefix(")?;
                 output.append(name)?;
                 output.append(":=")?;
-                output.iri(namespace)?;
+                output.full_iri(namespace)?;
                 output.append(")\n")?;
-                if !valid_prefix(name)
-                    || standard_prefix(name).is_some()
-                    || self.prefixes.contains(name)
-                {
-                    return Err(WriteError::PrefixDeclaration);
-                }
-                if self.prefixes.len() == self.limits.prefixes {
-                    return Err(WriteError::PrefixLimit {
-                        limit: self.limits.prefixes,
-                    });
-                }
+                let label = self
+                    .prefixes
+                    .admit(name)
+                    .map_err(|rejection| match rejection {
+                        PrefixRejection::Declaration => WriteError::PrefixDeclaration,
+                        PrefixRejection::Limit => WriteError::PrefixLimit {
+                            limit: self.limits.prefixes,
+                        },
+                    })?;
+                declared = Some((label, namespace.clone()));
                 Stage::Prefixes
             }
             (Stage::Prefixes, Event::Ontology(id)) => {
@@ -198,14 +200,10 @@ impl<W: AsyncWrite + Unpin> FunctionalWriter<W> {
         if next == Stage::Done {
             self.sink.flush().await.map_err(WriteError::Io)?;
         }
-        match event {
-            Event::Prefix { name, .. } => {
-                self.prefixes.insert(name.clone());
-            }
-            Event::Ontology(_) => self.prefixes.clear(),
-            _ => {}
-        }
         self.blank_scope = output.blank_scope;
+        if let Some((label, namespace)) = declared {
+            self.prefixes.bind(label, namespace);
+        }
         self.stage = next;
         self.stopped = false;
         Ok(())
@@ -251,14 +249,15 @@ impl<W: AsyncWrite + Unpin> FunctionalWriter<W> {
     }
 }
 
-struct Encoder {
+struct Encoder<'a> {
     bytes: Vec<u8>,
     limit: usize,
     reserved: usize,
     blank_scope: Option<Iri<String>>,
+    prefixes: &'a PrefixTable,
 }
 
-impl Encoder {
+impl Encoder<'_> {
     fn append(&mut self, text: &str) -> Result<(), WriteError> {
         if text.len() > self.limit - self.reserved - self.bytes.len() {
             return Err(WriteError::EventLimit { limit: self.limit });
@@ -268,6 +267,11 @@ impl Encoder {
     }
 
     fn iri(&mut self, iri: &Iri<String>) -> Result<(), WriteError> {
+        let term = self.prefixes.term(iri);
+        self.append(&term)
+    }
+
+    fn full_iri(&mut self, iri: &Iri<String>) -> Result<(), WriteError> {
         self.append("<")?;
         self.append(iri.as_str())?;
         self.append(">")
@@ -281,7 +285,7 @@ impl Encoder {
     }
 
     fn blank(&mut self, blank: &BlankNodeId) -> Result<(), WriteError> {
-        if !valid_local(blank.label()) {
+        if !PrefixTable::valid_local(blank.label()) {
             return Err(WriteError::Unsupported("SPARQL 1.0 blank node label"));
         }
         if blank.scope().as_str().len() > self.limit {
@@ -317,6 +321,7 @@ impl Encoder {
             limit: self.limit,
             reserved: self.bytes.len(),
             blank_scope: self.blank_scope.take(),
+            prefixes: self.prefixes,
         };
         let mut nodes = 0;
         for annotation in axiom.annotations().as_slice() {

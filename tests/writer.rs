@@ -61,7 +61,7 @@ async fn writes_the_reader_subset_as_round_trippable_events() {
     }
     let output = writer.into_inner();
     assert!(output.starts_with(b"Prefix(:=<urn:vocab:>)\nOntology(<urn:ontology> <urn:v2>\n"));
-    assert!(output.ends_with(b"SubClassOf(<urn:vocab:Class> <urn:vocab:Super>)\n)\n"));
+    assert!(output.ends_with(b"SubClassOf(:Class :Super)\n)\n"));
     let mut reader = FunctionalReader::new(
         output.as_slice(),
         Limits {
