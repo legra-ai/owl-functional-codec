@@ -20,10 +20,8 @@ use tokio::io::AsyncRead;
 use lexer::{Lexer, Token};
 
 const KEY_OPERANDS: usize = 1024;
-const CLASS_EXPRESSION_DEPTH: usize = 64;
-const CLASS_EXPRESSION_NODES: usize = 4096;
-const DATA_RANGE_DEPTH: usize = 64;
-const DATA_RANGE_NODES: usize = 4096;
+const EXPRESSION_DEPTH: usize = 64;
+const EXPRESSION_NODES: usize = 4096;
 
 enum BooleanOperator {
     Intersection,
@@ -650,10 +648,19 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
     }
 
     async fn data_range(&mut self) -> Result<DataRange, ReadError> {
-        let mut frames: Vec<(BooleanOperator, Vec<DataRange>)> = Vec::new();
+        let token = self.required("data range").await?;
         let mut nodes = 0;
+        self.data_range_from(token, &mut nodes, 0).await
+    }
+
+    async fn data_range_from(
+        &mut self,
+        mut token: Token,
+        nodes: &mut usize,
+        enclosing_depth: usize,
+    ) -> Result<DataRange, ReadError> {
+        let mut frames: Vec<(BooleanOperator, Vec<DataRange>)> = Vec::new();
         loop {
-            let token = self.required("data range or closing parenthesis").await?;
             let range = if token == Token::Close {
                 let (operator, operands) = frames.pop().ok_or(ReadError::Syntax("data range"))?;
                 operator.finish_range(operands)?
@@ -662,13 +669,13 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
                 {
                     return Err(ReadError::Syntax("one complement operand"));
                 }
-                if frames.len() == DATA_RANGE_DEPTH {
+                if enclosing_depth + frames.len() >= EXPRESSION_DEPTH {
                     return Err(ReadError::DataRangeLimit {
-                        limit: DATA_RANGE_DEPTH,
+                        limit: EXPRESSION_DEPTH,
                         dimension: "nesting levels",
                     });
                 }
-                reserve_data_range_node(&mut nodes)?;
+                reserve_data_range_node(nodes)?;
                 let operator = match &token {
                     Token::Word(word) => match word.as_str() {
                         "DataIntersectionOf" => Some(BooleanOperator::Intersection),
@@ -682,14 +689,16 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
                     self.expect(Token::Open, "opening data range parenthesis")
                         .await?;
                     frames.push((operator, Vec::new()));
+                    token = self.required("data range or closing parenthesis").await?;
                     continue;
                 }
-                self.range_leaf(token, &mut nodes).await?
+                self.range_leaf(token, nodes).await?
             };
             let Some((_, operands)) = frames.last_mut() else {
                 return Ok(range);
             };
             operands.push(range);
+            token = self.required("data range or closing parenthesis").await?;
         }
     }
 
@@ -864,9 +873,9 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
 }
 
 fn reserve_data_range_node(nodes: &mut usize) -> Result<(), ReadError> {
-    if *nodes == DATA_RANGE_NODES {
+    if *nodes == EXPRESSION_NODES {
         return Err(ReadError::DataRangeLimit {
-            limit: DATA_RANGE_NODES,
+            limit: EXPRESSION_NODES,
             dimension: "nodes",
         });
     }

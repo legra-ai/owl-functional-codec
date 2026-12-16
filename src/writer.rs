@@ -8,8 +8,7 @@ use owl_structural_model::{
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 
 use crate::{
-    CLASS_EXPRESSION_DEPTH, CLASS_EXPRESSION_NODES, DATA_RANGE_DEPTH, DATA_RANGE_NODES, Event,
-    KEY_OPERANDS, Stage, standard_prefix, valid_prefix,
+    EXPRESSION_DEPTH, EXPRESSION_NODES, Event, KEY_OPERANDS, Stage, standard_prefix, valid_prefix,
 };
 
 /// Limits on one UTF-8 event and the prefix names retained before the header.
@@ -490,7 +489,7 @@ impl Encoder {
         depth: usize,
         nodes: &mut usize,
     ) -> Result<(), WriteError> {
-        if depth > DATA_RANGE_DEPTH {
+        if depth > EXPRESSION_DEPTH {
             return Err(WriteError::Unsupported("data range structure limit"));
         }
         reserve_data_range_node(nodes)?;
@@ -573,10 +572,10 @@ impl Encoder {
         depth: usize,
         nodes: &mut usize,
     ) -> Result<(), WriteError> {
-        if depth > CLASS_EXPRESSION_DEPTH || *nodes == CLASS_EXPRESSION_NODES {
+        if depth > EXPRESSION_DEPTH {
             return Err(WriteError::Unsupported("class expression structure limit"));
         }
-        *nodes += 1;
+        reserve_class_node(nodes)?;
         if let ClassExpression::Named(iri) = expression {
             return self.iri(iri);
         }
@@ -597,10 +596,7 @@ impl Encoder {
             }
             ClassExpression::ObjectOneOf(individuals) => {
                 for (index, individual) in individuals.as_slice().iter().enumerate() {
-                    if *nodes == CLASS_EXPRESSION_NODES {
-                        return Err(WriteError::Unsupported("class expression structure limit"));
-                    }
-                    *nodes += 1;
+                    reserve_class_node(nodes)?;
                     if index != 0 {
                         self.append(" ")?;
                     }
@@ -652,6 +648,44 @@ impl Encoder {
                     self.class_expression_at(filler, depth + 1, nodes)?;
                 }
             }
+            ClassExpression::DataSomeValuesFrom { properties, range }
+            | ClassExpression::DataAllValuesFrom { properties, range } => {
+                for property in properties.as_slice() {
+                    reserve_class_node(nodes)?;
+                    self.iri(property)?;
+                    self.append(" ")?;
+                }
+                self.data_range(range, depth + 1, nodes)?;
+            }
+            ClassExpression::DataHasValue { property, value } => {
+                self.iri(property)?;
+                self.append(" ")?;
+                self.literal(value)?;
+            }
+            ClassExpression::DataMinCardinality {
+                cardinality,
+                property,
+                range,
+            }
+            | ClassExpression::DataMaxCardinality {
+                cardinality,
+                property,
+                range,
+            }
+            | ClassExpression::DataExactCardinality {
+                cardinality,
+                property,
+                range,
+            } => {
+                self.append(cardinality.as_str())?;
+                self.append(" ")?;
+                self.iri(property)?;
+                if !matches!(range, DataRange::Datatype(iri) if iri.as_str() == BuiltInEntity::Literal.as_str())
+                {
+                    self.append(" ")?;
+                    self.data_range(range, depth + 1, nodes)?;
+                }
+            }
             _ => return Err(WriteError::Unsupported("complex class expression")),
         }
         self.append(")")
@@ -680,8 +714,16 @@ impl Encoder {
 }
 
 fn reserve_data_range_node(nodes: &mut usize) -> Result<(), WriteError> {
-    if *nodes == DATA_RANGE_NODES {
+    if *nodes == EXPRESSION_NODES {
         return Err(WriteError::Unsupported("data range structure limit"));
+    }
+    *nodes += 1;
+    Ok(())
+}
+
+fn reserve_class_node(nodes: &mut usize) -> Result<(), WriteError> {
+    if *nodes == EXPRESSION_NODES {
+        return Err(WriteError::Unsupported("class expression structure limit"));
     }
     *nodes += 1;
     Ok(())

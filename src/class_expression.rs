@@ -1,8 +1,8 @@
-use owl_structural_model::{Cardinality, ClassExpression, ObjectPropertyExpression};
+use owl_structural_model::{Cardinality, ClassExpression, DataRange, ObjectPropertyExpression};
 use tokio::io::AsyncRead;
 
-use super::{BooleanOperator, CLASS_EXPRESSION_DEPTH, CLASS_EXPRESSION_NODES, ReadError};
-use super::{FunctionalReader, Token};
+use super::{BooleanOperator, EXPRESSION_DEPTH, EXPRESSION_NODES, ReadError};
+use super::{FunctionalReader, Token, is_iri_token};
 
 enum CardinalityKind {
     Min,
@@ -106,14 +106,14 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
                 if frames.last().is_some_and(|frame| !frame.accepts_operand()) {
                     return Err(ReadError::Syntax("one class filler or complement operand"));
                 }
-                if frames.len() == CLASS_EXPRESSION_DEPTH {
+                if frames.len() == EXPRESSION_DEPTH {
                     return Err(ReadError::ClassExpressionLimit {
-                        limit: CLASS_EXPRESSION_DEPTH,
+                        limit: EXPRESSION_DEPTH,
                         dimension: "nesting levels",
                     });
                 }
                 reserve_class_node(&mut nodes)?;
-                match self.class_head(token, &mut nodes).await? {
+                match self.class_head(token, &mut nodes, frames.len() + 1).await? {
                     ClassHead::Complete(expression) => expression,
                     ClassHead::Frame(frame) => {
                         frames.push(frame);
@@ -138,6 +138,7 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
         &mut self,
         token: Token,
         nodes: &mut usize,
+        depth: usize,
     ) -> Result<ClassHead, ReadError> {
         let form = match &token {
             Token::Word(word) => match word.as_str() {
@@ -152,6 +153,17 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
                 | "ObjectHasValue"
                 | "ObjectHasSelf"
                 | "ObjectOneOf" => return self.object_constructor(word, nodes).await,
+                "DataSomeValuesFrom"
+                | "DataAllValuesFrom"
+                | "DataHasValue"
+                | "DataMinCardinality"
+                | "DataMaxCardinality"
+                | "DataExactCardinality" => {
+                    return self
+                        .data_constructor(word, nodes, depth)
+                        .await
+                        .map(ClassHead::Complete);
+                }
                 _ if !word.contains(':') => return Err(ReadError::Unsupported(word.clone())),
                 _ => {
                     return self
@@ -214,11 +226,7 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
                 })));
             }
             _ => {
-                let Token::Word(value) = self.required("nonnegative cardinality").await? else {
-                    return Err(ReadError::Syntax("nonnegative cardinality"));
-                };
-                let count = Cardinality::try_new(value)
-                    .map_err(|_| ReadError::Syntax("nonnegative cardinality"))?;
+                let count = self.cardinality().await?;
                 let property = self.object_property_expression().await?;
                 let kind = match keyword {
                     "ObjectMinCardinality" => CardinalityKind::Min,
@@ -235,12 +243,106 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
         };
         Ok(ClassHead::Complete(expression))
     }
+
+    async fn data_constructor(
+        &mut self,
+        keyword: &str,
+        nodes: &mut usize,
+        depth: usize,
+    ) -> Result<ClassExpression, ReadError> {
+        self.expect(Token::Open, "opening data restriction parenthesis")
+            .await?;
+        let expression = match keyword {
+            "DataSomeValuesFrom" | "DataAllValuesFrom" => {
+                let mut properties = Vec::new();
+                let mut token = self.required("data property or range").await?;
+                while is_iri_token(&token) {
+                    let next = self
+                        .required("data property, range, or closing parenthesis")
+                        .await?;
+                    if next == Token::Close {
+                        self.lookahead = Some(next);
+                        break;
+                    }
+                    reserve_class_node(nodes)?;
+                    properties.push(self.expand(token)?);
+                    token = next;
+                }
+                if properties.is_empty() {
+                    return Err(ReadError::Syntax(
+                        "at least one data property before the data range",
+                    ));
+                }
+                let range = self.class_data_range(token, nodes, depth).await?;
+                if keyword == "DataSomeValuesFrom" {
+                    ClassExpression::data_some_values_from(properties, range)
+                } else {
+                    ClassExpression::data_all_values_from(properties, range)
+                }
+                .map_err(|_| ReadError::Syntax("at least one data property"))?
+            }
+            "DataHasValue" => {
+                let property = self.required_iri().await?;
+                let token = self.required("literal value").await?;
+                ClassExpression::data_has_value(property, self.literal(token).await?)
+            }
+            "DataMinCardinality" | "DataMaxCardinality" | "DataExactCardinality" => {
+                let count = self.cardinality().await?;
+                let property = self.required_iri().await?;
+                let token = self
+                    .required("data range or closing cardinality parenthesis")
+                    .await?;
+                let range = if token == Token::Close {
+                    self.lookahead = Some(token);
+                    None
+                } else {
+                    Some(self.class_data_range(token, nodes, depth).await?)
+                };
+                match keyword {
+                    "DataMinCardinality" => {
+                        ClassExpression::data_min_cardinality(count, property, range)
+                    }
+                    "DataMaxCardinality" => {
+                        ClassExpression::data_max_cardinality(count, property, range)
+                    }
+                    _ => ClassExpression::data_exact_cardinality(count, property, range),
+                }
+            }
+            _ => return Err(ReadError::Unsupported(keyword.to_owned())),
+        };
+        self.expect(Token::Close, "closing data restriction parenthesis")
+            .await?;
+        Ok(expression)
+    }
+
+    async fn class_data_range(
+        &mut self,
+        token: Token,
+        nodes: &mut usize,
+        depth: usize,
+    ) -> Result<DataRange, ReadError> {
+        self.data_range_from(token, nodes, depth)
+            .await
+            .map_err(|error| match error {
+                ReadError::DataRangeLimit { limit, dimension } => {
+                    ReadError::ClassExpressionLimit { limit, dimension }
+                }
+                error => error,
+            })
+    }
+
+    async fn cardinality(&mut self) -> Result<Cardinality, ReadError> {
+        let Token::Word(value) = self.required("nonnegative cardinality").await? else {
+            return Err(ReadError::Syntax("nonnegative cardinality"));
+        };
+        Cardinality::try_new(value).map_err(|_| ReadError::Syntax("nonnegative cardinality"))
+    }
 }
 
 fn reserve_class_node(nodes: &mut usize) -> Result<(), ReadError> {
-    if *nodes == CLASS_EXPRESSION_NODES {
+    if *nodes == EXPRESSION_NODES {
         return Err(ReadError::ClassExpressionLimit {
-            limit: CLASS_EXPRESSION_NODES,
+            limit: EXPRESSION_NODES,
             dimension: "nodes",
         });
     }
