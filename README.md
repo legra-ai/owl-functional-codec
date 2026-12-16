@@ -44,7 +44,10 @@ Each expression is limited to 64 levels and 4096 nodes, including
 enumeration members, data property lists and nested data ranges.
 Supported axioms accept leading annotations, including nested annotations
 and scoped anonymous values. Each axiom's annotations share a limit of 64
-nesting levels and 4096 annotation nodes. `AnnotationAssertion`, `SubAnnotationPropertyOf`,
+nesting levels and 4096 annotation nodes. Ontology-level annotations use the
+same bounded grammar. The reader and writer emit or accept one
+`Event::OntologyAnnotation` per top-level annotation, between imports and
+axioms. `AnnotationAssertion`, `SubAnnotationPropertyOf`,
 `AnnotationPropertyDomain`, and `AnnotationPropertyRange` use the same
 axiom annotations. Annotation assertions accept IRI or scoped anonymous
 subjects and IRI, literal, or scoped anonymous values. Ontology annotations

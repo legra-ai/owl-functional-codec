@@ -145,11 +145,16 @@ impl<W: AsyncWrite + Unpin> FunctionalWriter<W> {
                 output.append(")\n")?;
                 Stage::Imports
             }
-            (Stage::Imports | Stage::Axioms, Event::Axiom(axiom)) => {
+            (Stage::Imports | Stage::Annotations, Event::OntologyAnnotation(annotation)) => {
+                output.annotation(annotation, 1, &mut 0)?;
+                output.append("\n")?;
+                Stage::Annotations
+            }
+            (Stage::Imports | Stage::Annotations | Stage::Axioms, Event::Axiom(axiom)) => {
                 output.axiom(axiom)?;
                 Stage::Axioms
             }
-            (Stage::Imports | Stage::Axioms, Event::End) => {
+            (Stage::Imports | Stage::Annotations | Stage::Axioms, Event::End) => {
                 output.append(")\n")?;
                 Stage::Done
             }
@@ -266,7 +271,7 @@ impl Encoder {
         nodes: &mut usize,
     ) -> Result<(), WriteError> {
         if depth > ANNOTATION_DEPTH || *nodes == ANNOTATION_NODES {
-            return Err(WriteError::Unsupported("axiom annotation structure limit"));
+            return Err(WriteError::Unsupported("annotation structure limit"));
         }
         *nodes += 1;
         self.append("Annotation(")?;

@@ -11,9 +11,9 @@ use std::{collections::BTreeMap, fmt, io, num::NonZeroUsize};
 
 use iri_rfc3987::Iri;
 use owl_structural_model::{
-    Axiom, AxiomAnnotations, BlankNodeId, ClassExpression, DataRange, Entity, EntityKind,
-    FacetRestriction, Individual, KeyProperties, ObjectPropertyChain, ObjectPropertyExpression,
-    OntologyId, OwlLiteral, SubObjectPropertyExpression, UnorderedPair,
+    Annotation, Axiom, AxiomAnnotations, BlankNodeId, ClassExpression, DataRange, Entity,
+    EntityKind, FacetRestriction, Individual, KeyProperties, ObjectPropertyChain,
+    ObjectPropertyExpression, OntologyId, OwlLiteral, SubObjectPropertyExpression, UnorderedPair,
 };
 use rdf_winnow::pn::{is_pn_chars, is_pn_chars_base, is_pn_chars_u};
 use tokio::io::AsyncRead;
@@ -79,6 +79,7 @@ pub enum Event {
     },
     Ontology(OntologyId),
     Import(Iri<String>),
+    OntologyAnnotation(Box<Annotation>),
     Axiom(Box<Axiom>),
     End,
 }
@@ -193,6 +194,7 @@ impl std::error::Error for ReadError {
 enum Stage {
     Prefixes,
     Imports,
+    Annotations,
     Axioms,
     Done,
 }
@@ -291,6 +293,14 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
                 Ok(Event::End)
             }
             Token::Word(keyword) => {
+                if keyword == "Annotation" {
+                    if self.stage == Stage::Axioms {
+                        return Err(ReadError::Syntax("ontology annotations before axioms"));
+                    }
+                    let annotation = self.annotation(&mut 0).await?;
+                    self.stage = Stage::Annotations;
+                    return Ok(Event::OntologyAnnotation(Box::new(annotation)));
+                }
                 self.expect(Token::Open, "opening parenthesis").await?;
                 let annotations = if keyword == "Import" {
                     AxiomAnnotations::empty()
@@ -302,7 +312,11 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
                     "Import" if self.stage == Stage::Imports => {
                         Event::Import(self.required_iri().await?)
                     }
-                    "Import" => return Err(ReadError::Syntax("imports before axioms")),
+                    "Import" => {
+                        return Err(ReadError::Syntax(
+                            "imports before ontology annotations and axioms",
+                        ));
+                    }
                     "Declaration" => Event::Axiom(Box::new(self.declaration().await?)),
                     "SubClassOf" => {
                         let sub = self.class_expression().await?;
@@ -524,7 +538,9 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
                     Ok(event)
                 }
             }
-            _ => Err(ReadError::Syntax("import, axiom, or closing parenthesis")),
+            _ => Err(ReadError::Syntax(
+                "import, ontology annotation, axiom, or closing parenthesis",
+            )),
         }
     }
 
