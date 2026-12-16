@@ -6,15 +6,16 @@ Rust reader and writer for a subset of OWL 2 Functional-Style Syntax.
 slice handles prefix declarations, named or anonymous ontology headers,
 version IRIs, import declarations, all six entity declaration forms, and
 unannotated `SubClassOf`, `EquivalentClasses`, `DisjointClasses`, and
-`DisjointUnion` on named classes. It also supports all seven unary
+`DisjointUnion` with supported class expressions. The defined class in
+`DisjointUnion` must be named. It also supports all seven unary
 object-property characteristic axioms, including a named property or
 an `ObjectInverseOf` expression. `SubObjectPropertyOf` and
 `InverseObjectProperties` support those same operands. `SubObjectPropertyOf` also accepts ordered
 `ObjectPropertyChain` operands with named or inverse members. Reading a chain
 defaults to at most 1024 members, configurable with
 `with_property_chain_limit`. The two object property domain and range
-axioms accept a named or inverse property and a named class.
-`ClassAssertion` accepts a named class and named individual.
+axioms accept a named or inverse property and a supported class expression.
+`ClassAssertion` accepts a supported class expression and a named individual.
 `ObjectPropertyAssertion` accepts named individuals and a named or inverse
 property, preserving subject and object positions. It returns ontology IDs and
 axioms from `owl-structural-model` and leaves import retrieval to the caller.
@@ -22,18 +23,17 @@ axioms from `owl-structural-model` and leaves import retrieval to the caller.
 The reader bounds input read-ahead to 8 KiB, with caller limits for tokens,
 comments, expanded IRIs, and retained prefix count. A class axiom list is
 limited to 1024 operands by default, configurable with
-`FunctionalReader::with_class_operand_limit`. A class axiom list is
-limited to 1024 operands by default, configurable with
-\`FunctionalReader::with_class_operand_limit\`. Errors and cancelled
+`FunctionalReader::with_class_operand_limit`. Errors and cancelled
 reads stop the reader. To accept a complete document, require the `End`
 event, which verifies that the closing ontology parenthesis is followed only
 by whitespace or comments and EOF.
 
 This slice follows the [2012 OWL 2 grammar](https://www.w3.org/TR/2012/REC-owl2-syntax-20121211/#Functional-Style_Syntax)
 and its [SPARQL 1.0 abbreviated IRI grammar](https://www.w3.org/TR/2008/REC-rdf-sparql-query-20080115/#rPNAME_LN).
-Other productions, including annotations and complex class expressions,
-remain unsupported. Structural validation beyond the supported grammar is a
-future slice.
+Named and nested `ObjectIntersectionOf`, `ObjectUnionOf`, and
+`ObjectComplementOf` class operands share a parser and writer across
+axioms. Each expression is limited to 64 levels and 4096 nodes. Other
+class expressions and axiom annotations remain unsupported.
 
 `FunctionalWriter` accepts the same events, emits absolute IRIs, and writes
 all six declaration forms and the reader's class and property axioms, preserving
@@ -78,10 +78,10 @@ The reader accepts up to 1024 individuals per axiom.
 
 `DataPropertyAssertion` and `NegativeDataPropertyAssertion` support named properties and named individuals. Values can be plain strings, typed literals, or language-tagged strings.
 
-`DataPropertyDomain`, `DataPropertyRange`, `FunctionalDataProperty`, and `SubDataPropertyOf` support named operands. Domains use named classes. DataPropertyRange and DatatypeDefinition support named datatypes and nested DataUnionOf, DataIntersectionOf, and DataComplementOf. Reader and writer bound each data range to 64 levels and 4096 nodes. DataOneOf and DatatypeRestriction share the literal codec, retaining exact lexical forms and facet IRIs. Each enumeration value or facet/literal pair counts toward the 4096-node budget. Axiom annotations remain unsupported.
+`DataPropertyDomain`, `DataPropertyRange`, `FunctionalDataProperty`, and `SubDataPropertyOf` support named operands. Domains use the supported class-expression grammar. DataPropertyRange and DatatypeDefinition support named datatypes and nested DataUnionOf, DataIntersectionOf, and DataComplementOf. Reader and writer bound each data range to 64 levels and 4096 nodes. DataOneOf and DatatypeRestriction share the literal codec, retaining exact lexical forms and facet IRIs. Each enumeration value or facet/literal pair counts toward the 4096-node budget. Axiom annotations remain unsupported.
 
 `EquivalentDataProperties` and `DisjointDataProperties` preserve operand order and repeated occurrences. The reader accepts up to 1024 properties per axiom.
 
 `EquivalentObjectProperties` and `DisjointObjectProperties` preserve operand order and repeats, including inverse expressions. The reader accepts up to 1024 properties per axiom. `NegativeObjectPropertyAssertion` supports named individuals and named or inverse properties.
 
-`HasKey` accepts a named class and separate object and data property groups. One group may be empty, but the key must have at least one property. The groups share a 1024-operand limit. Object properties may be inverse expressions.
+`HasKey` accepts a supported class expression and separate object and data property groups. One group may be empty, but the key must have at least one property. The groups share a 1024-operand limit. Object properties may be inverse expressions.

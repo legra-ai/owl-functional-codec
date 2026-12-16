@@ -19,17 +19,19 @@ use tokio::io::AsyncRead;
 use lexer::{Lexer, Token};
 
 const KEY_OPERANDS: usize = 1024;
+const CLASS_EXPRESSION_DEPTH: usize = 64;
+const CLASS_EXPRESSION_NODES: usize = 4096;
 const DATA_RANGE_DEPTH: usize = 64;
 const DATA_RANGE_NODES: usize = 4096;
 
-enum RangeOperator {
+enum BooleanOperator {
     Intersection,
     Union,
     Complement,
 }
 
-impl RangeOperator {
-    fn finish(self, operands: Vec<DataRange>) -> Result<DataRange, ReadError> {
+impl BooleanOperator {
+    fn finish_range(self, operands: Vec<DataRange>) -> Result<DataRange, ReadError> {
         match self {
             Self::Intersection => DataRange::data_intersection_of(operands),
             Self::Union => DataRange::data_union_of(operands),
@@ -41,6 +43,20 @@ impl RangeOperator {
             }
         }
         .map_err(|_| ReadError::Syntax("at least two data range operands"))
+    }
+
+    fn finish_class(self, operands: Vec<ClassExpression>) -> Result<ClassExpression, ReadError> {
+        match self {
+            Self::Intersection => ClassExpression::object_intersection_of(operands),
+            Self::Union => ClassExpression::object_union_of(operands),
+            Self::Complement => {
+                let [operand]: [_; 1] = operands
+                    .try_into()
+                    .map_err(|_| ReadError::Syntax("one class complement operand"))?;
+                return Ok(ClassExpression::object_complement_of(operand));
+            }
+        }
+        .map_err(|_| ReadError::Syntax("at least two boolean class operands"))
     }
 }
 
@@ -80,6 +96,10 @@ pub enum ReadError {
     ClassOperandLimit {
         limit: usize,
     },
+    ClassExpressionLimit {
+        limit: usize,
+        dimension: &'static str,
+    },
     IndividualOperandLimit {
         limit: usize,
     },
@@ -118,6 +138,9 @@ impl fmt::Display for ReadError {
             }
             Self::ClassOperandLimit { limit } => {
                 write!(f, "class axiom exceeds {limit} list operands")
+            }
+            Self::ClassExpressionLimit { limit, dimension } => {
+                write!(f, "class expression exceeds {limit} {dimension}")
             }
             Self::IndividualOperandLimit { limit } => {
                 write!(f, "individual list exceeds {limit} operands")
@@ -255,8 +278,8 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
                     "Import" => return Err(ReadError::Syntax("imports before axioms")),
                     "Declaration" => Event::Axiom(Box::new(self.declaration().await?)),
                     "SubClassOf" => {
-                        let sub = self.named_expression().await?;
-                        let sup = self.named_expression().await?;
+                        let sub = self.class_expression().await?;
+                        let sup = self.class_expression().await?;
                         Event::Axiom(Box::new(Axiom::sub_class_of(sub, sup)))
                     }
                     "SubObjectPropertyOf" => {
@@ -306,7 +329,7 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
                     }
                     "ObjectPropertyDomain" | "ObjectPropertyRange" => {
                         let property = self.object_property_expression().await?;
-                        let class = self.named_expression().await?;
+                        let class = self.class_expression().await?;
                         let annotations = AxiomAnnotations::empty();
                         let axiom = if keyword == "ObjectPropertyDomain" {
                             Axiom::ObjectPropertyDomain {
@@ -336,7 +359,7 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
                         let axiom = match keyword.as_str() {
                             "DataPropertyDomain" => Axiom::data_property_domain(
                                 property,
-                                self.named_expression().await?,
+                                self.class_expression().await?,
                             ),
                             "DataPropertyRange" => {
                                 Axiom::data_property_range(property, self.data_range().await?)
@@ -430,7 +453,7 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
                     }
                     "HasKey" => Event::Axiom(Box::new(self.has_key().await?)),
                     "ClassAssertion" => {
-                        let class = self.named_expression().await?;
+                        let class = self.class_expression().await?;
                         let individual = self.named_individual().await?;
                         Event::Axiom(Box::new(Axiom::class_assertion(class, individual)))
                     }
@@ -615,7 +638,7 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
                     limit: self.class_operand_limit,
                 });
             }
-            classes.push(self.named_class(token)?);
+            classes.push(self.class_expression_from(token).await?);
         }
         match head {
             Some(class) => Axiom::disjoint_union(class, classes),
@@ -626,15 +649,15 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
     }
 
     async fn data_range(&mut self) -> Result<DataRange, ReadError> {
-        let mut frames: Vec<(RangeOperator, Vec<DataRange>)> = Vec::new();
+        let mut frames: Vec<(BooleanOperator, Vec<DataRange>)> = Vec::new();
         let mut nodes = 0;
         loop {
             let token = self.required("data range or closing parenthesis").await?;
             let range = if token == Token::Close {
                 let (operator, operands) = frames.pop().ok_or(ReadError::Syntax("data range"))?;
-                operator.finish(operands)?
+                operator.finish_range(operands)?
             } else {
-                if matches!(frames.last(), Some((RangeOperator::Complement, operands)) if !operands.is_empty())
+                if matches!(frames.last(), Some((BooleanOperator::Complement, operands)) if !operands.is_empty())
                 {
                     return Err(ReadError::Syntax("one complement operand"));
                 }
@@ -647,9 +670,9 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
                 reserve_data_range_node(&mut nodes)?;
                 let operator = match &token {
                     Token::Word(word) => match word.as_str() {
-                        "DataIntersectionOf" => Some(RangeOperator::Intersection),
-                        "DataUnionOf" => Some(RangeOperator::Union),
-                        "DataComplementOf" => Some(RangeOperator::Complement),
+                        "DataIntersectionOf" => Some(BooleanOperator::Intersection),
+                        "DataUnionOf" => Some(BooleanOperator::Union),
+                        "DataComplementOf" => Some(BooleanOperator::Complement),
                         _ => None,
                     },
                     _ => None,
@@ -742,7 +765,7 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
     }
 
     async fn has_key(&mut self) -> Result<Axiom, ReadError> {
-        let class = self.named_expression().await?;
+        let class = self.class_expression().await?;
         self.expect(Token::Open, "opening object key group parenthesis")
             .await?;
         let mut object_properties = Vec::new();
@@ -784,9 +807,68 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
         Ok(Axiom::has_key(class, properties))
     }
 
-    async fn named_expression(&mut self) -> Result<ClassExpression, ReadError> {
-        let token = self.required("named class").await?;
-        self.named_class(token)
+    async fn class_expression(&mut self) -> Result<ClassExpression, ReadError> {
+        let token = self.required("class expression").await?;
+        self.class_expression_from(token).await
+    }
+
+    async fn class_expression_from(
+        &mut self,
+        mut token: Token,
+    ) -> Result<ClassExpression, ReadError> {
+        let mut frames: Vec<(BooleanOperator, Vec<ClassExpression>)> = Vec::new();
+        let mut nodes = 0;
+        loop {
+            let expression = if token == Token::Close {
+                let (operator, operands) =
+                    frames.pop().ok_or(ReadError::Syntax("class expression"))?;
+                operator.finish_class(operands)?
+            } else {
+                if matches!(frames.last(), Some((BooleanOperator::Complement, operands)) if !operands.is_empty())
+                {
+                    return Err(ReadError::Syntax("one class complement operand"));
+                }
+                if frames.len() == CLASS_EXPRESSION_DEPTH {
+                    return Err(ReadError::ClassExpressionLimit {
+                        limit: CLASS_EXPRESSION_DEPTH,
+                        dimension: "nesting levels",
+                    });
+                }
+                if nodes == CLASS_EXPRESSION_NODES {
+                    return Err(ReadError::ClassExpressionLimit {
+                        limit: CLASS_EXPRESSION_NODES,
+                        dimension: "nodes",
+                    });
+                }
+                nodes += 1;
+                let operator = match &token {
+                    Token::Word(word) => match word.as_str() {
+                        "ObjectIntersectionOf" => Some(BooleanOperator::Intersection),
+                        "ObjectUnionOf" => Some(BooleanOperator::Union),
+                        "ObjectComplementOf" => Some(BooleanOperator::Complement),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                if let Some(operator) = operator {
+                    self.expect(Token::Open, "opening class expression parenthesis")
+                        .await?;
+                    frames.push((operator, Vec::new()));
+                    token = self
+                        .required("class operand or closing parenthesis")
+                        .await?;
+                    continue;
+                }
+                self.named_class(token)?
+            };
+            let Some((_, operands)) = frames.last_mut() else {
+                return Ok(expression);
+            };
+            operands.push(expression);
+            token = self
+                .required("class operand or closing parenthesis")
+                .await?;
+        }
     }
 
     fn named_class(&self, token: Token) -> Result<ClassExpression, ReadError> {
