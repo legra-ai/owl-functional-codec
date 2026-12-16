@@ -260,7 +260,7 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
                         self.stage = Stage::Axioms;
                         return Ok(Event::Axiom(Box::new(axiom)));
                     }
-                    "DataPropertyAssertion" => {
+                    "DataPropertyAssertion" | "NegativeDataPropertyAssertion" => {
                         let property = self.required_iri().await?;
                         let source = self.named_individual().await?;
                         let Token::Quoted(value) = self.required("quoted string").await? else {
@@ -292,12 +292,23 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
                             }
                         };
                         self.stage = Stage::Axioms;
-                        return Ok(Event::Axiom(Box::new(Axiom::DataPropertyAssertion {
-                            property,
-                            source,
-                            value,
-                            annotations: AxiomAnnotations::empty(),
-                        })));
+                        let annotations = AxiomAnnotations::empty();
+                        let axiom = if keyword == "NegativeDataPropertyAssertion" {
+                            Axiom::NegativeDataPropertyAssertion {
+                                property,
+                                source,
+                                value,
+                                annotations,
+                            }
+                        } else {
+                            Axiom::DataPropertyAssertion {
+                                property,
+                                source,
+                                value,
+                                annotations,
+                            }
+                        };
+                        return Ok(Event::Axiom(Box::new(axiom)));
                     }
                     "ClassAssertion" => {
                         let class = self.named_expression().await?;
