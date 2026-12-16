@@ -276,20 +276,25 @@ impl Encoder {
                 property,
                 domain: ClassExpression::Named(class),
                 ..
-            } => self.iri_axiom("DataPropertyDomain", property, Some(class)),
+            } => self.iri_axiom("DataPropertyDomain", [property, class]),
             Axiom::DataPropertyRange {
                 property,
                 range: DataRange::Datatype(datatype),
                 ..
-            } => self.iri_axiom("DataPropertyRange", property, Some(datatype)),
+            } => self.iri_axiom("DataPropertyRange", [property, datatype]),
             Axiom::FunctionalDataProperty { property, .. } => {
-                self.iri_axiom("FunctionalDataProperty", property, None)
+                self.iri_axiom("FunctionalDataProperty", [property])
             }
             Axiom::SubDataPropertyOf {
                 sub_property,
                 super_property,
                 ..
-            } => self.iri_axiom("SubDataPropertyOf", sub_property, Some(super_property)),
+            } => self.iri_axiom("SubDataPropertyOf", [sub_property, super_property]),
+            Axiom::EquivalentDataProperties { properties, .. }
+            | Axiom::DisjointDataProperties { properties, .. } => self.iri_axiom(
+                axiom.kind().functional_syntax_production(),
+                properties.as_slice(),
+            ),
             Axiom::DataPropertyDomain { .. } => {
                 Err(WriteError::Unsupported("complex class expression"))
             }
@@ -433,17 +438,17 @@ impl Encoder {
         }
     }
 
-    fn iri_axiom(
+    fn iri_axiom<'a>(
         &mut self,
         keyword: &str,
-        first: &Iri<String>,
-        second: Option<&Iri<String>>,
+        operands: impl IntoIterator<Item = &'a Iri<String>>,
     ) -> Result<(), WriteError> {
         self.append(keyword)?;
         self.append("(")?;
-        self.iri(first)?;
-        if let Some(iri) = second {
-            self.append(" ")?;
+        for (index, iri) in operands.into_iter().enumerate() {
+            if index != 0 {
+                self.append(" ")?;
+            }
             self.iri(iri)?;
         }
         self.append(")\n")

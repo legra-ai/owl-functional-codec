@@ -7,7 +7,7 @@ fn iri(value: &str) -> Iri<String> {
 fn n(value: usize) -> NonZeroUsize {
     NonZeroUsize::new(value).unwrap()
 }
-fn axioms() -> [Axiom; 4] {
+fn axioms() -> [Axiom; 6] {
     [
         Axiom::data_property_domain(iri("urn:p"), ClassExpression::named(iri("urn:C"))),
         Axiom::data_property_range(
@@ -16,6 +16,8 @@ fn axioms() -> [Axiom; 4] {
         ),
         Axiom::functional_data_property(iri("urn:p")),
         Axiom::sub_data_property_of(iri("urn:p"), iri("urn:q")),
+        Axiom::equivalent_data_properties(vec![iri("urn:q"), iri("urn:p"), iri("urn:q")]).unwrap(),
+        Axiom::disjoint_data_properties(vec![iri("urn:p"), iri("urn:q")]).unwrap(),
     ]
 }
 
@@ -41,7 +43,7 @@ async fn data_property_axioms_round_trip() {
     }
     writer.write_event(&Event::End).await.unwrap();
     let output = writer.into_inner();
-    assert_eq!(output, b"Ontology(\nDataPropertyDomain(<urn:p> <urn:C>)\nDataPropertyRange(<urn:p> <http://www.w3.org/2001/XMLSchema#string>)\nFunctionalDataProperty(<urn:p>)\nSubDataPropertyOf(<urn:p> <urn:q>)\n)\n");
+    assert_eq!(output, b"Ontology(\nDataPropertyDomain(<urn:p> <urn:C>)\nDataPropertyRange(<urn:p> <http://www.w3.org/2001/XMLSchema#string>)\nFunctionalDataProperty(<urn:p>)\nSubDataPropertyOf(<urn:p> <urn:q>)\nEquivalentDataProperties(<urn:q> <urn:p> <urn:q>)\nDisjointDataProperties(<urn:p> <urn:q>)\n)\n");
     let mut reader = FunctionalReader::new(
         output.as_slice(),
         Limits {
@@ -64,6 +66,8 @@ async fn data_property_axioms_enforce_arity() {
         "DataPropertyDomain(<urn:p>)",
         "FunctionalDataProperty(<urn:p> <urn:q>)",
         "SubDataPropertyOf(<urn:p>)",
+        "EquivalentDataProperties(<urn:p>)",
+        "DisjointDataProperties()",
         "DataPropertyRange(<urn:p> <urn:s> <urn:t>)",
     ] {
         let input = format!("Ontology({text})");
@@ -114,4 +118,30 @@ async fn distinguishes_unsupported_productions_from_arity_errors() {
             matches!(reader.next_event().await, Err(ReadError::Unsupported(name)) if name == unsupported)
         );
     }
+}
+
+#[tokio::test]
+async fn data_property_operand_limit_applies_before_input_closes() {
+    use tokio::io::AsyncWriteExt;
+    let (mut input, source) = tokio::io::duplex(16384);
+    let prefix = format!(
+        "Ontology(DisjointDataProperties({}",
+        "<urn:p> ".repeat(1025)
+    );
+    input.write_all(prefix.as_bytes()).await.unwrap();
+    let mut reader = FunctionalReader::new(
+        source,
+        Limits {
+            token_bytes: n(128),
+            prefixes: 0,
+        },
+    );
+    assert!(matches!(
+        reader.next_event().await.unwrap(),
+        Some(Event::Ontology(_))
+    ));
+    assert!(matches!(
+        reader.next_event().await,
+        Err(ReadError::DataPropertyOperandLimit { limit: 1024 })
+    ));
 }
