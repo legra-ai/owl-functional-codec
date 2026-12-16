@@ -50,8 +50,7 @@ same bounded grammar. The reader and writer emit or accept one
 axioms. `AnnotationAssertion`, `SubAnnotationPropertyOf`,
 `AnnotationPropertyDomain`, and `AnnotationPropertyRange` use the same
 axiom annotations. Annotation assertions accept IRI or scoped anonymous
-subjects and IRI, literal, or scoped anonymous values. Ontology annotations
-remain unsupported.
+subjects and IRI, literal, or scoped anonymous values.
 
 `FunctionalWriter` accepts the same events, emits absolute IRIs, and writes
 all six declaration forms and the reader's class and property axioms, preserving
@@ -61,6 +60,10 @@ another. Prefixes must precede the ontology header, and imports must precede
 axioms. A successful `End` closes the document and flushes the sink. Output
 errors and interrupted writes stop the writer and may leave a partial event.
 Validation failures are reported before writing any bytes for that event.
+The reader and writer default to 1024 operands for n-ary class, object
+property, data property and individual axioms, and for object property
+chains. Configure class axiom and chain limits on both sides when using
+non-default limits.
 
 ## Standards and conformance targets
 

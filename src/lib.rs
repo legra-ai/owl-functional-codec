@@ -20,6 +20,7 @@ use tokio::io::AsyncRead;
 
 use lexer::{Lexer, Token};
 
+const AXIOM_OPERANDS: usize = 1024;
 const KEY_OPERANDS: usize = 1024;
 const ANNOTATION_DEPTH: usize = 64;
 const ANNOTATION_NODES: usize = 4096;
@@ -221,8 +222,8 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
         Self {
             lexer: Lexer::new(source, Self::READ_AHEAD_BYTES, limits.token_bytes.get()),
             limits,
-            class_operand_limit: 1024,
-            property_chain_limit: 1024,
+            class_operand_limit: AXIOM_OPERANDS,
+            property_chain_limit: AXIOM_OPERANDS,
             prefixes: BTreeMap::new(),
             lookahead: None,
             blank_scope: None,
@@ -337,7 +338,6 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
                         Event::Axiom(Box::new(Axiom::sub_object_property_of(sub, sup)))
                     }
                     "EquivalentObjectProperties" | "DisjointObjectProperties" => {
-                        const LIMIT: usize = 1024;
                         let mut properties = Vec::new();
                         loop {
                             let token = self
@@ -346,8 +346,10 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
                             if token == Token::Close {
                                 break;
                             }
-                            if properties.len() == LIMIT {
-                                return Err(ReadError::ObjectPropertyOperandLimit { limit: LIMIT });
+                            if properties.len() == AXIOM_OPERANDS {
+                                return Err(ReadError::ObjectPropertyOperandLimit {
+                                    limit: AXIOM_OPERANDS,
+                                });
                             }
                             properties.push(self.expand_property_expression(token).await?);
                         }
@@ -412,7 +414,6 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
                         Event::Axiom(Box::new(axiom))
                     }
                     "EquivalentDataProperties" | "DisjointDataProperties" => {
-                        const LIMIT: usize = 1024;
                         let mut properties = Vec::new();
                         loop {
                             let token = self
@@ -421,8 +422,10 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
                             if token == Token::Close {
                                 break;
                             }
-                            if properties.len() == LIMIT {
-                                return Err(ReadError::DataPropertyOperandLimit { limit: LIMIT });
+                            if properties.len() == AXIOM_OPERANDS {
+                                return Err(ReadError::DataPropertyOperandLimit {
+                                    limit: AXIOM_OPERANDS,
+                                });
                             }
                             properties.push(self.expand(token)?);
                         }
@@ -444,8 +447,10 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
                             if token == Token::Close {
                                 break;
                             }
-                            if individuals.len() == 1024 {
-                                return Err(ReadError::IndividualOperandLimit { limit: 1024 });
+                            if individuals.len() == AXIOM_OPERANDS {
+                                return Err(ReadError::IndividualOperandLimit {
+                                    limit: AXIOM_OPERANDS,
+                                });
                             }
                             individuals.push(self.expand_individual(token)?);
                         }

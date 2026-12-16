@@ -9,8 +9,8 @@ use owl_structural_model::{
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 
 use crate::{
-    ANNOTATION_DEPTH, ANNOTATION_NODES, EXPRESSION_DEPTH, EXPRESSION_NODES, Event, KEY_OPERANDS,
-    Stage, standard_prefix, valid_local, valid_prefix,
+    ANNOTATION_DEPTH, ANNOTATION_NODES, AXIOM_OPERANDS, EXPRESSION_DEPTH, EXPRESSION_NODES, Event,
+    KEY_OPERANDS, Stage, standard_prefix, valid_local, valid_prefix,
 };
 
 /// Limits on one UTF-8 event and the prefix names retained before the header.
@@ -28,8 +28,16 @@ pub enum WriteError {
     Io(io::Error),
     Order,
     Unsupported(&'static str),
-    EventLimit { limit: usize },
-    PrefixLimit { limit: usize },
+    EventLimit {
+        limit: usize,
+    },
+    AxiomOperandLimit {
+        production: &'static str,
+        limit: usize,
+    },
+    PrefixLimit {
+        limit: usize,
+    },
     PrefixDeclaration,
     Stopped,
 }
@@ -46,6 +54,9 @@ impl fmt::Display for WriteError {
                 )
             }
             Self::EventLimit { limit } => write!(f, "encoded event exceeds {limit} bytes"),
+            Self::AxiomOperandLimit { production, limit } => {
+                write!(f, "{production} exceeds {limit} operands")
+            }
             Self::PrefixLimit { limit } => {
                 write!(f, "document exceeds {limit} prefix declarations")
             }
@@ -76,6 +87,8 @@ impl std::error::Error for WriteError {
 pub struct FunctionalWriter<W> {
     sink: W,
     limits: WriteLimits,
+    class_operand_limit: usize,
+    property_chain_limit: usize,
     stage: Stage,
     prefixes: BTreeSet<String>,
     blank_scope: Option<Iri<String>>,
@@ -87,11 +100,27 @@ impl<W: AsyncWrite + Unpin> FunctionalWriter<W> {
         Self {
             sink,
             limits,
+            class_operand_limit: AXIOM_OPERANDS,
+            property_chain_limit: AXIOM_OPERANDS,
             stage: Stage::Prefixes,
             prefixes: BTreeSet::new(),
             blank_scope: None,
             stopped: false,
         }
+    }
+
+    /// Set the operand limit for n-ary class axioms. Use the same limit when reading.
+    #[must_use]
+    pub fn with_class_operand_limit(mut self, limit: NonZeroUsize) -> Self {
+        self.class_operand_limit = limit.get();
+        self
+    }
+
+    /// Set the object property chain limit. Use the same limit when reading.
+    #[must_use]
+    pub fn with_property_chain_limit(mut self, limit: NonZeroUsize) -> Self {
+        self.property_chain_limit = limit.get();
+        self
     }
 
     /// Write one event. A successful `End` closes the document and flushes the
@@ -151,6 +180,7 @@ impl<W: AsyncWrite + Unpin> FunctionalWriter<W> {
                 Stage::Annotations
             }
             (Stage::Imports | Stage::Annotations | Stage::Axioms, Event::Axiom(axiom)) => {
+                self.check_axiom_operands(axiom)?;
                 output.axiom(axiom)?;
                 Stage::Axioms
             }
@@ -178,6 +208,40 @@ impl<W: AsyncWrite + Unpin> FunctionalWriter<W> {
         self.blank_scope = output.blank_scope;
         self.stage = next;
         self.stopped = false;
+        Ok(())
+    }
+
+    fn check_axiom_operands(&self, axiom: &Axiom) -> Result<(), WriteError> {
+        let (actual, limit) = match axiom {
+            Axiom::EquivalentClasses { classes, .. }
+            | Axiom::DisjointClasses { classes, .. }
+            | Axiom::DisjointUnion { classes, .. } => {
+                (classes.as_slice().len(), self.class_operand_limit)
+            }
+            Axiom::SubObjectPropertyOf {
+                sub_property: SubObjectPropertyExpression::Chain(chain),
+                ..
+            } => (chain.as_slice().len(), self.property_chain_limit),
+            Axiom::EquivalentObjectProperties { properties, .. }
+            | Axiom::DisjointObjectProperties { properties, .. } => {
+                (properties.as_slice().len(), AXIOM_OPERANDS)
+            }
+            Axiom::EquivalentDataProperties { properties, .. }
+            | Axiom::DisjointDataProperties { properties, .. } => {
+                (properties.as_slice().len(), AXIOM_OPERANDS)
+            }
+            Axiom::SameIndividual { individuals, .. }
+            | Axiom::DifferentIndividuals { individuals, .. } => {
+                (individuals.as_slice().len(), AXIOM_OPERANDS)
+            }
+            _ => return Ok(()),
+        };
+        if actual > limit {
+            return Err(WriteError::AxiomOperandLimit {
+                production: axiom.kind().functional_syntax_production(),
+                limit,
+            });
+        }
         Ok(())
     }
 
