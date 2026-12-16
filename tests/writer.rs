@@ -136,12 +136,15 @@ async fn unsupported_axioms_are_refused_before_emitting_a_prefix() {
         .write_event(&Event::Ontology(OntologyId::anonymous()))
         .await
         .unwrap();
-    let annotated = Axiom::declaration(Entity::class(iri("urn:C"))).with_annotations(
-        AxiomAnnotations::new(vec![Annotation::new(
-            iri("urn:annotation"),
-            AnnotationValue::Iri(iri("urn:value")),
-        )]),
-    );
+    let annotated = Axiom::annotation_assertion(
+        iri("urn:label"),
+        owl_structural_model::AnnotationSubject::Iri(iri("urn:C")),
+        AnnotationValue::Iri(iri("urn:value")),
+    )
+    .with_annotations(AxiomAnnotations::new(vec![Annotation::new(
+        iri("urn:annotation"),
+        AnnotationValue::Iri(iri("urn:value")),
+    )]));
     let complex = Axiom::sub_class_of(
         ClassExpression::named(iri("urn:C")),
         ClassExpression::object_one_of(vec![owl_structural_model::Individual::Anonymous(

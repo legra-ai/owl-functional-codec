@@ -2,14 +2,14 @@ use std::{collections::BTreeSet, fmt, io, num::NonZeroUsize};
 
 use iri_rfc3987::Iri;
 use owl_structural_model::{
-    Axiom, BuiltInEntity, ClassExpression, DataRange, EntityKind, Individual,
-    ObjectPropertyExpression, OwlLiteral, SubObjectPropertyExpression,
+    Annotation, AnnotationValue, Axiom, BlankNodeId, BuiltInEntity, ClassExpression, DataRange,
+    EntityKind, Individual, ObjectPropertyExpression, OwlLiteral, SubObjectPropertyExpression,
 };
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 
 use crate::{
-    EXPRESSION_DEPTH, EXPRESSION_NODES, Event, KEY_OPERANDS, Stage, standard_prefix, valid_local,
-    valid_prefix,
+    ANNOTATION_DEPTH, ANNOTATION_NODES, EXPRESSION_DEPTH, EXPRESSION_NODES, Event, KEY_OPERANDS,
+    Stage, standard_prefix, valid_local, valid_prefix,
 };
 
 /// Limits on one UTF-8 event and the prefix names retained before the header.
@@ -103,6 +103,7 @@ impl<W: AsyncWrite + Unpin> FunctionalWriter<W> {
         let mut output = Encoder {
             bytes: Vec::new(),
             limit: self.limits.event_bytes.get(),
+            reserved: 0,
             blank_scope: self.blank_scope.clone(),
         };
         let next = match (&self.stage, event) {
@@ -183,12 +184,13 @@ impl<W: AsyncWrite + Unpin> FunctionalWriter<W> {
 struct Encoder {
     bytes: Vec<u8>,
     limit: usize,
+    reserved: usize,
     blank_scope: Option<Iri<String>>,
 }
 
 impl Encoder {
     fn append(&mut self, text: &str) -> Result<(), WriteError> {
-        if text.len() > self.limit - self.bytes.len() {
+        if text.len() > self.limit - self.reserved - self.bytes.len() {
             return Err(WriteError::EventLimit { limit: self.limit });
         }
         self.bytes.extend_from_slice(text.as_bytes());
@@ -204,32 +206,84 @@ impl Encoder {
     fn individual(&mut self, individual: &Individual) -> Result<(), WriteError> {
         match individual {
             Individual::Named(iri) => self.iri(iri),
-            Individual::Anonymous(blank) => {
-                if !valid_local(blank.label()) {
-                    return Err(WriteError::Unsupported("SPARQL 1.0 blank node label"));
-                }
-                if blank.scope().as_str().len() > self.limit {
-                    return Err(WriteError::EventLimit { limit: self.limit });
-                }
-                match &self.blank_scope {
-                    Some(scope) if scope != blank.scope() => {
-                        return Err(WriteError::Unsupported(
-                            "multiple anonymous individual scopes in one document",
-                        ));
-                    }
-                    Some(_) => {}
-                    None => self.blank_scope = Some(blank.scope().clone()),
-                }
-                self.append("_:")?;
-                self.append(blank.label())
-            }
+            Individual::Anonymous(blank) => self.blank(blank),
         }
     }
 
-    fn axiom(&mut self, axiom: &Axiom) -> Result<(), WriteError> {
-        if !axiom.annotations().is_empty() {
-            return Err(WriteError::Unsupported("axiom annotations"));
+    fn blank(&mut self, blank: &BlankNodeId) -> Result<(), WriteError> {
+        if !valid_local(blank.label()) {
+            return Err(WriteError::Unsupported("SPARQL 1.0 blank node label"));
         }
+        if blank.scope().as_str().len() > self.limit {
+            return Err(WriteError::EventLimit { limit: self.limit });
+        }
+        match &self.blank_scope {
+            Some(scope) if scope != blank.scope() => {
+                return Err(WriteError::Unsupported(
+                    "multiple anonymous individual scopes in one document",
+                ));
+            }
+            Some(_) => {}
+            None => self.blank_scope = Some(blank.scope().clone()),
+        }
+        self.append("_:")?;
+        self.append(blank.label())
+    }
+
+    fn axiom(&mut self, axiom: &Axiom) -> Result<(), WriteError> {
+        let start = self.bytes.len();
+        self.axiom_body(axiom)?;
+        if axiom.annotations().is_empty() {
+            return Ok(());
+        }
+        let insertion = start
+            + self.bytes[start..]
+                .iter()
+                .position(|byte| *byte == b'(')
+                .expect("encoded axiom has an opening parenthesis")
+            + 1;
+        let mut annotations = Self {
+            bytes: Vec::new(),
+            limit: self.limit,
+            reserved: self.bytes.len(),
+            blank_scope: self.blank_scope.take(),
+        };
+        let mut nodes = 0;
+        for annotation in axiom.annotations().as_slice() {
+            annotations.annotation(annotation, 1, &mut nodes)?;
+            annotations.append(" ")?;
+        }
+        self.blank_scope = annotations.blank_scope;
+        self.bytes.splice(insertion..insertion, annotations.bytes);
+        Ok(())
+    }
+
+    fn annotation(
+        &mut self,
+        annotation: &Annotation,
+        depth: usize,
+        nodes: &mut usize,
+    ) -> Result<(), WriteError> {
+        if depth > ANNOTATION_DEPTH || *nodes == ANNOTATION_NODES {
+            return Err(WriteError::Unsupported("axiom annotation structure limit"));
+        }
+        *nodes += 1;
+        self.append("Annotation(")?;
+        for nested in annotation.annotations().as_slice() {
+            self.annotation(nested, depth + 1, nodes)?;
+            self.append(" ")?;
+        }
+        self.iri(annotation.property())?;
+        self.append(" ")?;
+        match annotation.value() {
+            AnnotationValue::Iri(iri) => self.iri(iri)?,
+            AnnotationValue::Literal(value) => self.literal(value)?,
+            AnnotationValue::AnonymousIndividual(blank) => self.blank(blank)?,
+        }
+        self.append(")")
+    }
+
+    fn axiom_body(&mut self, axiom: &Axiom) -> Result<(), WriteError> {
         match axiom {
             Axiom::Declaration { entity, .. } => {
                 self.append("Declaration(")?;
