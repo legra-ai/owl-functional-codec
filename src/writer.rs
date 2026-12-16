@@ -8,7 +8,8 @@ use owl_structural_model::{
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 
 use crate::{
-    DATA_RANGE_DEPTH, DATA_RANGE_NODES, Event, KEY_OPERANDS, Stage, standard_prefix, valid_prefix,
+    CLASS_EXPRESSION_DEPTH, CLASS_EXPRESSION_NODES, DATA_RANGE_DEPTH, DATA_RANGE_NODES, Event,
+    KEY_OPERANDS, Stage, standard_prefix, valid_prefix,
 };
 
 /// Limits on one UTF-8 event and the prefix names retained before the header.
@@ -215,14 +216,14 @@ impl Encoder {
                 self.append("))\n")
             }
             Axiom::SubClassOf {
-                sub_class: ClassExpression::Named(sub),
-                super_class: ClassExpression::Named(sup),
+                sub_class: sub,
+                super_class: sup,
                 ..
             } => {
                 self.append("SubClassOf(")?;
-                self.iri(sub)?;
+                self.class_expression(sub)?;
                 self.append(" ")?;
-                self.iri(sup)?;
+                self.class_expression(sup)?;
                 self.append(")\n")
             }
             Axiom::EquivalentClasses { classes, .. } => {
@@ -260,12 +261,12 @@ impl Encoder {
             }
             Axiom::ObjectPropertyDomain {
                 property,
-                domain: ClassExpression::Named(class),
+                domain: class,
                 ..
             }
             | Axiom::ObjectPropertyRange {
                 property,
-                range: ClassExpression::Named(class),
+                range: class,
                 ..
             } => {
                 let keyword = axiom.kind().functional_syntax_production();
@@ -273,17 +274,18 @@ impl Encoder {
                 self.append("(")?;
                 self.object_property(property)?;
                 self.append(" ")?;
-                self.iri(class)?;
+                self.class_expression(class)?;
                 self.append(")\n")
             }
-            Axiom::ObjectPropertyDomain { .. } | Axiom::ObjectPropertyRange { .. } => {
-                Err(WriteError::Unsupported("complex class expression"))
-            }
             Axiom::DataPropertyDomain {
-                property,
-                domain: ClassExpression::Named(class),
-                ..
-            } => self.iri_axiom("DataPropertyDomain", [property, class]),
+                property, domain, ..
+            } => {
+                self.append("DataPropertyDomain(")?;
+                self.iri(property)?;
+                self.append(" ")?;
+                self.class_expression(domain)?;
+                self.append(")\n")
+            }
             Axiom::DataPropertyRange {
                 property, range, ..
             }
@@ -313,9 +315,6 @@ impl Encoder {
                 axiom.kind().functional_syntax_production(),
                 properties.as_slice(),
             ),
-            Axiom::DataPropertyDomain { .. } => {
-                Err(WriteError::Unsupported("complex class expression"))
-            }
             Axiom::SameIndividual { individuals, .. }
             | Axiom::DifferentIndividuals { individuals, .. } => {
                 let keyword = axiom.kind().functional_syntax_production();
@@ -354,9 +353,7 @@ impl Encoder {
                 self.append(")\n")
             }
             Axiom::HasKey {
-                class: ClassExpression::Named(class),
-                properties,
-                ..
+                class, properties, ..
             } => {
                 if properties
                     .object_properties()
@@ -367,21 +364,20 @@ impl Encoder {
                     return Err(WriteError::Unsupported("key property limit"));
                 }
                 self.append("HasKey(")?;
-                self.iri(class)?;
+                self.class_expression(class)?;
                 self.append(" (")?;
                 self.property_operands(properties.object_properties())?;
                 self.append(") (")?;
                 self.iri_operands(properties.data_properties())?;
                 self.append("))\n")
             }
-            Axiom::HasKey { .. } => Err(WriteError::Unsupported("complex class expression")),
             Axiom::ClassAssertion {
-                class: ClassExpression::Named(class),
+                class,
                 individual: Individual::Named(individual),
                 ..
             } => {
                 self.append("ClassAssertion(")?;
-                self.iri(class)?;
+                self.class_expression(class)?;
                 self.append(" ")?;
                 self.iri(individual)?;
                 self.append(")\n")
@@ -407,9 +403,7 @@ impl Encoder {
                 self.iri(target)?;
                 self.append(")\n")
             }
-            Axiom::ClassAssertion { .. } => Err(WriteError::Unsupported(
-                "complex class expression or anonymous individual",
-            )),
+            Axiom::ClassAssertion { .. } => Err(WriteError::Unsupported("anonymous individual")),
             Axiom::ObjectPropertyAssertion { .. }
             | Axiom::NegativeObjectPropertyAssertion { .. } => {
                 Err(WriteError::Unsupported("anonymous individual"))
@@ -423,7 +417,6 @@ impl Encoder {
             | Axiom::TransitiveObjectProperty { property, .. } => {
                 self.property_axiom(axiom.kind().functional_syntax_production(), [property])
             }
-            Axiom::SubClassOf { .. } => Err(WriteError::Unsupported("complex class expression")),
             _ => Err(WriteError::Unsupported("axiom type")),
         }
     }
@@ -569,6 +562,39 @@ impl Encoder {
         Ok(())
     }
 
+    fn class_expression(&mut self, expression: &ClassExpression) -> Result<(), WriteError> {
+        let mut nodes = 0;
+        self.class_expression_at(expression, 1, &mut nodes)
+    }
+
+    fn class_expression_at(
+        &mut self,
+        expression: &ClassExpression,
+        depth: usize,
+        nodes: &mut usize,
+    ) -> Result<(), WriteError> {
+        if depth > CLASS_EXPRESSION_DEPTH || *nodes == CLASS_EXPRESSION_NODES {
+            return Err(WriteError::Unsupported("class expression structure limit"));
+        }
+        *nodes += 1;
+        let operands = match expression {
+            ClassExpression::Named(iri) => return self.iri(iri),
+            ClassExpression::ObjectUnionOf(operands)
+            | ClassExpression::ObjectIntersectionOf(operands) => operands.as_slice(),
+            ClassExpression::ObjectComplementOf(operand) => std::slice::from_ref(operand.as_ref()),
+            _ => return Err(WriteError::Unsupported("complex class expression")),
+        };
+        self.append(expression.kind().functional_syntax_production())?;
+        self.append("(")?;
+        for (index, operand) in operands.iter().enumerate() {
+            if index != 0 {
+                self.append(" ")?;
+            }
+            self.class_expression_at(operand, depth + 1, nodes)?;
+        }
+        self.append(")")
+    }
+
     fn class_list(
         &mut self,
         keyword: &str,
@@ -582,13 +608,10 @@ impl Encoder {
             self.append(" ")?;
         }
         for (index, class) in classes.iter().enumerate() {
-            let ClassExpression::Named(iri) = class else {
-                return Err(WriteError::Unsupported("complex class expression"));
-            };
             if index != 0 {
                 self.append(" ")?;
             }
-            self.iri(iri)?;
+            self.class_expression(class)?;
         }
         self.append(")\n")
     }
