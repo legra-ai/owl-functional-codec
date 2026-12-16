@@ -293,8 +293,15 @@ impl Encoder {
                 source: Individual::Named(source),
                 value,
                 ..
+            }
+            | Axiom::NegativeDataPropertyAssertion {
+                property,
+                source: Individual::Named(source),
+                value,
+                ..
             } => {
-                self.append("DataPropertyAssertion(")?;
+                self.append(axiom.kind().functional_syntax_production())?;
+                self.append("(")?;
                 self.iri(property)?;
                 self.append(" ")?;
                 self.iri(source)?;
