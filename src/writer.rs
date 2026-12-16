@@ -293,9 +293,7 @@ impl Encoder {
                 source: Individual::Named(source),
                 value,
                 ..
-            } if value.metadata().datatype().as_str()
-                == "http://www.w3.org/2001/XMLSchema#string" =>
-            {
+            } => {
                 self.append("DataPropertyAssertion(")?;
                 self.iri(property)?;
                 self.append(" ")?;
@@ -307,7 +305,25 @@ impl Encoder {
                     }
                     self.append(ch.encode_utf8(&mut [0; 4]))?;
                 }
-                self.append("\")\n")
+                self.append("\"")?;
+                match value.metadata().facets() {
+                    rdf_structural_model::LiteralFacets::None
+                        if value.metadata().datatype().as_str()
+                            != "http://www.w3.org/2001/XMLSchema#string" =>
+                    {
+                        self.append("^^")?;
+                        self.iri(value.metadata().datatype())?;
+                    }
+                    rdf_structural_model::LiteralFacets::None => {}
+                    rdf_structural_model::LiteralFacets::Language(tag) => {
+                        self.append("@")?;
+                        self.append(tag.as_str())?;
+                    }
+                    rdf_structural_model::LiteralFacets::Directional { .. } => {
+                        return Err(WriteError::Unsupported("directional literal"));
+                    }
+                }
+                self.append(")\n")
             }
             Axiom::ClassAssertion {
                 class: ClassExpression::Named(class),

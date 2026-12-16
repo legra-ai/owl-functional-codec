@@ -10,6 +10,8 @@ pub(super) enum Token {
     FullIri(String),
     Word(String),
     Quoted(String),
+    Datatype,
+    Language(String),
 }
 
 pub(super) struct Lexer<R> {
@@ -127,7 +129,28 @@ impl<R: AsyncRead + Unpin> Lexer<R> {
                         .map(|value| Some(Token::Quoted(value)))
                         .map_err(|_| ReadError::Syntax("UTF-8 string"));
                 }
-                b'>' | b'@' | b'^' => return Err(ReadError::Syntax("Functional-Style token")),
+                b'^' => {
+                    self.advance();
+                    if self.peek().await? != Some(b'^') {
+                        return Err(ReadError::Syntax("datatype marker"));
+                    }
+                    self.advance();
+                    return Ok(Some(Token::Datatype));
+                }
+                b'@' => {
+                    self.advance();
+                    let mut tag = Vec::new();
+                    while let Some(byte) = self.peek().await? {
+                        if !(byte.is_ascii_alphanumeric() || byte == b'-') {
+                            break;
+                        }
+                        self.extend(&mut tag, byte)?;
+                    }
+                    return String::from_utf8(tag)
+                        .map(|tag| Some(Token::Language(tag)))
+                        .map_err(|_| ReadError::Syntax("language tag"));
+                }
+                b'>' => return Err(ReadError::Syntax("Functional-Style token")),
                 _ => {
                     let mut word = Vec::new();
                     while let Some(byte) = self.peek().await? {
