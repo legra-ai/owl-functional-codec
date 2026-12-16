@@ -93,8 +93,8 @@ async fn data_property_axioms_enforce_arity() {
 async fn distinguishes_unsupported_productions_from_arity_errors() {
     for (text, unsupported) in [
         (
-            "DataPropertyDomain(<urn:p> ObjectHasSelf(<urn:p>))",
-            "ObjectHasSelf",
+            r#"DataPropertyDomain(<urn:p> DataHasValue(<urn:p> "x"))"#,
+            "DataHasValue",
         ),
         (
             "FunctionalDataProperty(Annotation(<urn:a> \"x\") <urn:p>)",

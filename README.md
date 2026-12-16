@@ -32,8 +32,13 @@ This slice follows the [2012 OWL 2 grammar](https://www.w3.org/TR/2012/REC-owl2-
 and its [SPARQL 1.0 abbreviated IRI grammar](https://www.w3.org/TR/2008/REC-rdf-sparql-query-20080115/#rPNAME_LN).
 Named and nested `ObjectIntersectionOf`, `ObjectUnionOf`, and
 `ObjectComplementOf` class operands share a parser and writer across
-axioms. Each expression is limited to 64 levels and 4096 nodes. Other
-class expressions and axiom annotations remain unsupported.
+axioms. Object restrictions support some and all values, has value, has self,
+and minimum, maximum and exact cardinalities. The codec also supports
+`ObjectOneOf` with named individuals. An unqualified object cardinality
+uses `owl:Thing` in the shared model. The writer omits that filler.
+Each expression is limited to 64 levels and 4096 nodes, including
+enumeration members. Data property class restrictions, anonymous individuals
+and axiom annotations remain unsupported.
 
 `FunctionalWriter` accepts the same events, emits absolute IRIs, and writes
 all six declaration forms and the reader's class and property axioms, preserving
