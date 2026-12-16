@@ -248,6 +248,11 @@ impl Encoder {
                 self.object_property(super_property)?;
                 self.append(")\n")
             }
+            Axiom::EquivalentObjectProperties { properties, .. }
+            | Axiom::DisjointObjectProperties { properties, .. } => self.property_axiom(
+                axiom.kind().functional_syntax_production(),
+                properties.as_slice(),
+            ),
             Axiom::InverseObjectProperties { properties, .. } => {
                 self.property_axiom("InverseObjectProperties", properties.as_slice())
             }
@@ -375,8 +380,15 @@ impl Encoder {
                 source: Individual::Named(source),
                 target: Individual::Named(target),
                 ..
+            }
+            | Axiom::NegativeObjectPropertyAssertion {
+                property,
+                source: Individual::Named(source),
+                target: Individual::Named(target),
+                ..
             } => {
-                self.append("ObjectPropertyAssertion(")?;
+                self.append(axiom.kind().functional_syntax_production())?;
+                self.append("(")?;
                 self.object_property(property)?;
                 self.append(" ")?;
                 self.iri(source)?;
@@ -387,7 +399,8 @@ impl Encoder {
             Axiom::ClassAssertion { .. } => Err(WriteError::Unsupported(
                 "complex class expression or anonymous individual",
             )),
-            Axiom::ObjectPropertyAssertion { .. } => {
+            Axiom::ObjectPropertyAssertion { .. }
+            | Axiom::NegativeObjectPropertyAssertion { .. } => {
                 Err(WriteError::Unsupported("anonymous individual"))
             }
             Axiom::FunctionalObjectProperty { property, .. }
