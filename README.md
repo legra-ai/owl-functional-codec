@@ -71,3 +71,7 @@ These are implementation targets. Conformance will be reported with test evidenc
 - [owl-profile-validator](https://github.com/legra-ai/owl-profile-validator)
 
 See the [OWL ecosystem map](https://github.com/legra-ai/owl-structural-model/blob/main/ECOSYSTEM.md).
+
+The codec reads and writes SameIndividual and DifferentIndividuals with
+named individuals, preserving source order and repeated occurrences.
+The reader accepts up to 1024 individuals per axiom.

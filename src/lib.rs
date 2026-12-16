@@ -47,6 +47,7 @@ pub enum ReadError {
     TokenLimit { limit: usize },
     PrefixLimit { limit: usize },
     ClassOperandLimit { limit: usize },
+    IndividualOperandLimit { limit: usize },
     PropertyChainLimit { limit: usize },
     PrefixDeclaration,
     UnknownPrefix(String),
@@ -67,6 +68,9 @@ impl fmt::Display for ReadError {
             }
             Self::ClassOperandLimit { limit } => {
                 write!(f, "class axiom exceeds {limit} list operands")
+            }
+            Self::IndividualOperandLimit { limit } => {
+                write!(f, "individual list exceeds {limit} operands")
             }
             Self::PropertyChainLimit { limit } => {
                 write!(f, "object property chain exceeds {limit} members")
@@ -233,6 +237,29 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
                         };
                         Event::Axiom(Box::new(axiom))
                     }
+                    "SameIndividual" | "DifferentIndividuals" => {
+                        let mut individuals = Vec::new();
+                        loop {
+                            let token = self
+                                .required("named individual or closing parenthesis")
+                                .await?;
+                            if token == Token::Close {
+                                break;
+                            }
+                            if individuals.len() == 1024 {
+                                return Err(ReadError::IndividualOperandLimit { limit: 1024 });
+                            }
+                            individuals.push(self.expand_individual(token)?);
+                        }
+                        let axiom = if keyword == "SameIndividual" {
+                            Axiom::same_individual(individuals)
+                        } else {
+                            Axiom::different_individuals(individuals)
+                        }
+                        .map_err(|_| ReadError::Syntax("at least two individuals"))?;
+                        self.stage = Stage::Axioms;
+                        return Ok(Event::Axiom(Box::new(axiom)));
+                    }
                     "ClassAssertion" => {
                         let class = self.named_expression().await?;
                         let individual = self.named_individual().await?;
@@ -362,6 +389,10 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
 
     async fn named_individual(&mut self) -> Result<Individual, ReadError> {
         let token = self.required("named individual").await?;
+        self.expand_individual(token)
+    }
+
+    fn expand_individual(&self, token: Token) -> Result<Individual, ReadError> {
         if matches!(&token, Token::Word(word) if word.starts_with("_:")) {
             return Err(ReadError::Unsupported("anonymous individual".into()));
         }
