@@ -3,7 +3,7 @@ use std::{collections::BTreeSet, fmt, io, num::NonZeroUsize};
 use iri_rfc3987::Iri;
 use owl_structural_model::{
     Axiom, ClassExpression, DataRange, EntityKind, Individual, ObjectPropertyExpression,
-    SubObjectPropertyExpression,
+    OwlLiteral, SubObjectPropertyExpression,
 };
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 
@@ -347,31 +347,8 @@ impl Encoder {
                 self.iri(property)?;
                 self.append(" ")?;
                 self.iri(source)?;
-                self.append(" \"")?;
-                for ch in value.lexical().chars() {
-                    if matches!(ch, '\\' | '"') {
-                        self.append("\\")?;
-                    }
-                    self.append(ch.encode_utf8(&mut [0; 4]))?;
-                }
-                self.append("\"")?;
-                match value.metadata().facets() {
-                    rdf_structural_model::LiteralFacets::None
-                        if value.metadata().datatype().as_str()
-                            != "http://www.w3.org/2001/XMLSchema#string" =>
-                    {
-                        self.append("^^")?;
-                        self.iri(value.metadata().datatype())?;
-                    }
-                    rdf_structural_model::LiteralFacets::None => {}
-                    rdf_structural_model::LiteralFacets::Language(tag) => {
-                        self.append("@")?;
-                        self.append(tag.as_str())?;
-                    }
-                    rdf_structural_model::LiteralFacets::Directional { .. } => {
-                        return Err(WriteError::Unsupported("directional literal"));
-                    }
-                }
+                self.append(" ")?;
+                self.literal(value)?;
                 self.append(")\n")
             }
             Axiom::ClassAssertion {
@@ -461,24 +438,76 @@ impl Encoder {
         }
     }
 
+    fn literal(&mut self, value: &OwlLiteral) -> Result<(), WriteError> {
+        self.append("\"")?;
+        for ch in value.lexical().chars() {
+            if matches!(ch, '\\' | '"') {
+                self.append("\\")?;
+            }
+            self.append(ch.encode_utf8(&mut [0; 4]))?;
+        }
+        self.append("\"")?;
+        match value.metadata().facets() {
+            rdf_structural_model::LiteralFacets::None
+                if value.metadata().datatype().as_str()
+                    != "http://www.w3.org/2001/XMLSchema#string" =>
+            {
+                self.append("^^")?;
+                self.iri(value.metadata().datatype())?;
+            }
+            rdf_structural_model::LiteralFacets::None => {}
+            rdf_structural_model::LiteralFacets::Language(tag) => {
+                self.append("@")?;
+                self.append(tag.as_str())?;
+            }
+            rdf_structural_model::LiteralFacets::Directional { .. } => {
+                return Err(WriteError::Unsupported("directional literal"));
+            }
+        }
+        Ok(())
+    }
+
     fn data_range(
         &mut self,
         range: &DataRange,
         depth: usize,
         nodes: &mut usize,
     ) -> Result<(), WriteError> {
-        if depth > DATA_RANGE_DEPTH || *nodes == DATA_RANGE_NODES {
+        if depth > DATA_RANGE_DEPTH {
             return Err(WriteError::Unsupported("data range structure limit"));
         }
-        *nodes += 1;
+        reserve_data_range_node(nodes)?;
         let operands = match range {
             DataRange::Datatype(iri) => return self.iri(iri),
             DataRange::DataIntersectionOf(operands) | DataRange::DataUnionOf(operands) => {
                 operands.as_slice()
             }
             DataRange::DataComplementOf(operand) => std::slice::from_ref(operand.as_ref()),
-            DataRange::DataOneOf(_) | DataRange::DatatypeRestriction { .. } => {
-                return Err(WriteError::Unsupported("data range production"));
+            DataRange::DataOneOf(literals) => {
+                self.append("DataOneOf(")?;
+                for (index, literal) in literals.as_slice().iter().enumerate() {
+                    reserve_data_range_node(nodes)?;
+                    if index != 0 {
+                        self.append(" ")?;
+                    }
+                    self.literal(literal)?;
+                }
+                return self.append(")");
+            }
+            DataRange::DatatypeRestriction {
+                datatype,
+                restrictions,
+            } => {
+                self.append("DatatypeRestriction(")?;
+                self.iri(datatype)?;
+                for restriction in restrictions.as_slice() {
+                    reserve_data_range_node(nodes)?;
+                    self.append(" ")?;
+                    self.iri(restriction.facet())?;
+                    self.append(" ")?;
+                    self.literal(restriction.value())?;
+                }
+                return self.append(")");
             }
         };
         self.append(range.kind().functional_syntax_production())?;
@@ -531,4 +560,12 @@ impl Encoder {
         }
         self.append(")\n")
     }
+}
+
+fn reserve_data_range_node(nodes: &mut usize) -> Result<(), WriteError> {
+    if *nodes == DATA_RANGE_NODES {
+        return Err(WriteError::Unsupported("data range structure limit"));
+    }
+    *nodes += 1;
+    Ok(())
 }

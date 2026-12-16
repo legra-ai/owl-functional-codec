@@ -78,7 +78,7 @@ The reader accepts up to 1024 individuals per axiom.
 
 `DataPropertyAssertion` and `NegativeDataPropertyAssertion` support named properties and named individuals. Values can be plain strings, typed literals, or language-tagged strings.
 
-`DataPropertyDomain`, `DataPropertyRange`, `FunctionalDataProperty`, and `SubDataPropertyOf` support named operands. Domains use named classes. DataPropertyRange and DatatypeDefinition support named datatypes and nested DataUnionOf, DataIntersectionOf, and DataComplementOf. Reader and writer bound each data range to 64 levels and 4096 nodes. DataOneOf, DatatypeRestriction and axiom annotations remain unsupported.
+`DataPropertyDomain`, `DataPropertyRange`, `FunctionalDataProperty`, and `SubDataPropertyOf` support named operands. Domains use named classes. DataPropertyRange and DatatypeDefinition support named datatypes and nested DataUnionOf, DataIntersectionOf, and DataComplementOf. Reader and writer bound each data range to 64 levels and 4096 nodes. DataOneOf and DatatypeRestriction share the literal codec, retaining exact lexical forms and facet IRIs. Each enumeration value or facet/literal pair counts toward the 4096-node budget. Axiom annotations remain unsupported.
 
 `EquivalentDataProperties` and `DisjointDataProperties` preserve operand order and repeated occurrences. The reader accepts up to 1024 properties per axiom.
 
