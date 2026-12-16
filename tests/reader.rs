@@ -104,7 +104,7 @@ async fn checks_prefix_definitions_and_bounds_retained_prefix_state() {
 #[tokio::test]
 async fn refuses_unimplemented_axioms_late_imports_and_trailing_content() {
     let mut reader = FunctionalReader::new(
-        b"Ontology(EquivalentObjectProperties(<urn:p> owl:Thing))".as_slice(),
+        b"Ontology(HasKey(owl:Thing (<urn:p>) ()))".as_slice(),
         limits(128, 1),
     );
     assert!(matches!(

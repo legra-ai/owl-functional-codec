@@ -50,6 +50,7 @@ pub enum ReadError {
     ClassOperandLimit { limit: usize },
     IndividualOperandLimit { limit: usize },
     DataPropertyOperandLimit { limit: usize },
+    ObjectPropertyOperandLimit { limit: usize },
     PropertyChainLimit { limit: usize },
     PrefixDeclaration,
     UnknownPrefix(String),
@@ -76,6 +77,9 @@ impl fmt::Display for ReadError {
             }
             Self::DataPropertyOperandLimit { limit } => {
                 write!(f, "data property list exceeds {limit} operands")
+            }
+            Self::ObjectPropertyOperandLimit { limit } => {
+                write!(f, "object property list exceeds {limit} operands")
             }
             Self::PropertyChainLimit { limit } => {
                 write!(f, "object property chain exceeds {limit} members")
@@ -214,6 +218,30 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
                         };
                         let sup = self.object_property_expression().await?;
                         Event::Axiom(Box::new(Axiom::sub_object_property_of(sub, sup)))
+                    }
+                    "EquivalentObjectProperties" | "DisjointObjectProperties" => {
+                        const LIMIT: usize = 1024;
+                        let mut properties = Vec::new();
+                        loop {
+                            let token = self
+                                .required("object property or closing parenthesis")
+                                .await?;
+                            if token == Token::Close {
+                                break;
+                            }
+                            if properties.len() == LIMIT {
+                                return Err(ReadError::ObjectPropertyOperandLimit { limit: LIMIT });
+                            }
+                            properties.push(self.expand_property_expression(token).await?);
+                        }
+                        let axiom = if keyword == "EquivalentObjectProperties" {
+                            Axiom::equivalent_object_properties(properties)
+                        } else {
+                            Axiom::disjoint_object_properties(properties)
+                        }
+                        .map_err(|_| ReadError::Syntax("at least two object property operands"))?;
+                        self.stage = Stage::Axioms;
+                        return Ok(Event::Axiom(Box::new(axiom)));
                     }
                     "InverseObjectProperties" => {
                         let first = self.object_property_expression().await?;
@@ -389,13 +417,16 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
                         let individual = self.named_individual().await?;
                         Event::Axiom(Box::new(Axiom::class_assertion(class, individual)))
                     }
-                    "ObjectPropertyAssertion" => {
+                    "ObjectPropertyAssertion" | "NegativeObjectPropertyAssertion" => {
                         let property = self.object_property_expression().await?;
                         let source = self.named_individual().await?;
                         let target = self.named_individual().await?;
-                        Event::Axiom(Box::new(Axiom::object_property_assertion(
-                            property, source, target,
-                        )))
+                        let axiom = if keyword == "ObjectPropertyAssertion" {
+                            Axiom::object_property_assertion(property, source, target)
+                        } else {
+                            Axiom::negative_object_property_assertion(property, source, target)
+                        };
+                        Event::Axiom(Box::new(axiom))
                     }
                     "EquivalentClasses" | "DisjointClasses" | "DisjointUnion" => {
                         let axiom = self.nary_class_axiom(&keyword).await?;

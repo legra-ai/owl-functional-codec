@@ -81,3 +81,5 @@ The reader accepts up to 1024 individuals per axiom.
 `DataPropertyDomain`, `DataPropertyRange`, `FunctionalDataProperty`, and `SubDataPropertyOf` support named operands. Domains use named classes and ranges use named datatypes. Compound expressions and axiom annotations return unsupported errors.
 
 `EquivalentDataProperties` and `DisjointDataProperties` preserve operand order and repeated occurrences. The reader accepts up to 1024 properties per axiom.
+
+`EquivalentObjectProperties` and `DisjointObjectProperties` preserve operand order and repeats, including inverse expressions. The reader accepts up to 1024 properties per axiom. `NegativeObjectPropertyAssertion` supports named individuals and named or inverse properties.
