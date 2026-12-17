@@ -1,15 +1,27 @@
 use std::{future::Future, pin::Pin};
 
+use iri_rfc3987::Iri;
+use rdf_winnow::Input;
 use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
+use winnow::Partial;
+use winnow::stream::StreamIsPartial;
 
-use crate::{ReadError, buffered_token::BufferedToken, stop::Stop, word::Word};
+use crate::{
+    ReadError,
+    buffered_token::BufferedToken,
+    lexeme::{LexFailure, Lexeme},
+    word::Word,
+};
 
 #[derive(PartialEq, Eq)]
 pub(super) enum Token {
     Open,
     Close,
     Equals,
-    FullIri(String),
+    /// An absolute RFC 3987 IRI, parsed when it was lexed.
+    FullIri(Iri<String>),
+    /// A keyword, number, prefixed name, or blank node, its name parts
+    /// validated when it was lexed.
     Word(Word),
     Quoted(String),
     Datatype,
@@ -30,13 +42,33 @@ impl Token {
             _ => None,
         }
     }
+
+    /// The token a lexeme denotes; `None` for a comment.
+    #[inline]
+    pub(super) fn of(lexeme: Lexeme<'_>) -> Option<Self> {
+        use rdf_winnow::owl::{FunctionalPunctuation as P, OwlName};
+        Some(match lexeme {
+            Lexeme::Punctuation(P::Open) => Self::Open,
+            Lexeme::Punctuation(P::Close) => Self::Close,
+            Lexeme::Punctuation(P::Equals) => Self::Equals,
+            Lexeme::Punctuation(P::DatatypeMarker) => Self::Datatype,
+            Lexeme::Full(iri) => Self::FullIri(iri.to_owned()),
+            Lexeme::Quoted(quoted) => Self::Quoted(quoted.value().into_owned()),
+            Lexeme::Language(tag) => Self::Language(tag.to_owned()),
+            Lexeme::Name(OwlName::Bare(text)) => Self::Word(Word::new(text)),
+            Lexeme::Blank(text) => Self::Word(Word::blank(&text[2..])),
+            Lexeme::Name(OwlName::Prefixed(name)) => Self::Word(Word::prefixed(name)),
+            Lexeme::Comment => return None,
+        })
+    }
 }
 
 pub(super) struct Lexer<R> {
     source: BufReader<R>,
     limit: usize,
-    /// Reused for bare words, which mostly become inline [`Word`]s.
-    scratch: Vec<u8>,
+    /// The bytes of one token that crosses the end of the read-ahead
+    /// buffer, bounded by `limit`.
+    spill: Vec<u8>,
 }
 
 impl<R: AsyncRead + Unpin> Lexer<R> {
@@ -44,73 +76,22 @@ impl<R: AsyncRead + Unpin> Lexer<R> {
         Self {
             source: BufReader::with_capacity(buffer, source),
             limit,
-            scratch: Vec::new(),
+            spill: Vec::new(),
         }
     }
 
-    async fn peek(&mut self) -> Result<Option<u8>, ReadError> {
-        Ok(self
-            .source
-            .fill_buf()
-            .await
-            .map_err(ReadError::Io)?
-            .first()
-            .copied())
-    }
-
-    fn advance(&mut self) {
-        self.source.consume(1);
-    }
-
-    /// Skip whitespace a buffered chunk at a time; the next byte, if any.
-    async fn skip_whitespace(&mut self) -> Result<Option<u8>, ReadError> {
+    /// Skip whitespace a buffered chunk at a time; whether a byte follows.
+    async fn skip_whitespace(&mut self) -> Result<bool, ReadError> {
         loop {
             let buffer = self.source.fill_buf().await.map_err(ReadError::Io)?;
             if buffer.is_empty() {
-                return Ok(None);
+                return Ok(false);
             }
-            match buffer
-                .iter()
-                .position(|byte| !matches!(byte, b' ' | b'\t' | b'\r' | b'\n'))
-            {
-                Some(index) => {
-                    let byte = buffer[index];
-                    self.source.consume(index);
-                    return Ok(Some(byte));
-                }
-                None => {
-                    let consumed = buffer.len();
-                    self.source.consume(consumed);
-                }
-            }
-        }
-    }
-
-    /// Copy bytes into `bytes` up to the first byte `stop` matches, a
-    /// buffered chunk at a time, bounded by `budget` bytes. Returns that
-    /// byte, unconsumed, or `None` at the end of input.
-    async fn scan(
-        &mut self,
-        bytes: &mut Vec<u8>,
-        stop: Stop,
-        budget: usize,
-    ) -> Result<Option<u8>, ReadError> {
-        let limit = self.limit;
-        loop {
-            let buffer = self.source.fill_buf().await.map_err(ReadError::Io)?;
-            if buffer.is_empty() {
-                return Ok(None);
-            }
-            let end = buffer.iter().position(|&byte| stop.stops(byte));
-            let run = end.unwrap_or(buffer.len());
-            if run > budget - bytes.len() {
-                return Err(ReadError::TokenLimit { limit });
-            }
-            bytes.extend_from_slice(&buffer[..run]);
-            let found = end.map(|index| buffer[index]);
-            self.source.consume(run);
-            if found.is_some() {
-                return Ok(found);
+            let skipped = BufferedToken::leading_space(buffer);
+            let more = skipped < buffer.len();
+            self.source.consume(skipped);
+            if more {
+                return Ok(true);
             }
         }
     }
@@ -118,14 +99,17 @@ impl<R: AsyncRead + Unpin> Lexer<R> {
     /// The next token when it lies wholly in the bytes already buffered,
     /// without awaiting. `None` leaves the rest to [`Self::next`].
     pub(super) fn buffered(&mut self) -> Option<Token> {
-        match BufferedToken::lex(self.source.buffer(), self.limit) {
-            BufferedToken::Complete { token, consumed } => {
-                self.source.consume(consumed);
-                Some(token)
-            }
-            BufferedToken::Deferred { skipped } => {
-                self.source.consume(skipped);
-                None
+        loop {
+            match BufferedToken::lex(self.source.buffer(), self.limit) {
+                BufferedToken::Complete { token, consumed } => {
+                    self.source.consume(consumed);
+                    return Some(token);
+                }
+                BufferedToken::Comment { consumed } => self.source.consume(consumed),
+                BufferedToken::Deferred { skipped } => {
+                    self.source.consume(skipped);
+                    return None;
+                }
             }
         }
     }
@@ -156,124 +140,83 @@ impl<R: AsyncRead + Unpin> Lexer<R> {
     /// [`Self::next`] behind a box, for callers that have already tried
     /// [`Self::buffered`]: only tokens that cross the end of the read-ahead
     /// buffer get here, so the parser's futures carry a pointer instead of
-    /// the byte-wise lexer's state.
+    /// the spilling lexer's state.
     #[cold]
     pub(super) fn next_unbuffered(&mut self) -> UnbufferedToken<'_> {
         Box::pin(self.next())
     }
 
     pub(super) async fn next(&mut self) -> Result<Option<Token>, ReadError> {
-        if let Some(token) = self.buffered() {
-            return Ok(Some(token));
-        }
-        let chunk = self.source.fill_buf().await.map_err(ReadError::Io)?;
-        match BufferedToken::lex(chunk, self.limit) {
-            BufferedToken::Complete { token, consumed } => {
-                self.source.consume(consumed);
+        loop {
+            if let Some(token) = self.buffered() {
                 return Ok(Some(token));
             }
-            BufferedToken::Deferred { skipped } => self.source.consume(skipped),
-        }
-        loop {
-            let Some(byte) = self.skip_whitespace().await? else {
+            if !self.skip_whitespace().await? {
                 return Ok(None);
-            };
-            match byte {
-                b'#' => {
-                    let mut comment = Vec::new();
-                    self.scan(&mut comment, Stop::Comment, self.limit).await?;
-                    std::str::from_utf8(&comment)
-                        .map_err(|_| ReadError::Syntax("UTF-8 comment"))?;
-                }
-                b'(' | b')' | b'=' => {
-                    self.advance();
-                    return Ok(Some(match byte {
-                        b'(' => Token::Open,
-                        b')' => Token::Close,
-                        _ => Token::Equals,
-                    }));
-                }
-                b'<' => {
-                    self.advance();
-                    let mut iri = Vec::new();
-                    if self.scan(&mut iri, Stop::Iri, self.limit).await?.is_none() {
-                        return Err(ReadError::Syntax("closing IRI bracket"));
+            }
+            if let Some(token) = self.lex().await? {
+                return Ok(Some(token));
+            }
+        }
+    }
+
+    /// Lex the token at the start of the buffer, reading more input while
+    /// the token crosses its end; `None` after a comment. Only the token's
+    /// bytes are consumed.
+    async fn lex(&mut self) -> Result<Option<Token>, ReadError> {
+        let limit = self.limit;
+        let buffer = self.source.fill_buf().await.map_err(ReadError::Io)?;
+        match Self::lexed(buffer, buffer.is_empty(), limit)? {
+            Err(LexFailure::Incomplete) if !buffer.is_empty() => {}
+            Err(failure) => return Err(failure.into_error()),
+            Ok((token, used)) => {
+                self.source.consume(used);
+                return Ok(token);
+            }
+        }
+        self.spill.clear();
+        loop {
+            let buffer = self.source.fill_buf().await.map_err(ReadError::Io)?;
+            let eof = buffer.is_empty();
+            let held = self.spill.len();
+            let taken = buffer.len().min((limit + 1).saturating_sub(held));
+            self.spill.extend_from_slice(&buffer[..taken]);
+            match Self::lexed(&self.spill, eof, limit)? {
+                Err(LexFailure::Incomplete) if !eof => {
+                    if self.spill.len() > limit {
+                        return Err(ReadError::TokenLimit { limit });
                     }
-                    self.advance();
-                    let iri = String::from_utf8(iri).map_err(|_| ReadError::Syntax("UTF-8 IRI"))?;
-                    return Ok(Some(Token::FullIri(iri)));
+                    self.source.consume(taken);
                 }
-                b'"' => {
-                    self.advance();
-                    return self.quoted().await.map(Some);
-                }
-                b'^' => {
-                    self.advance();
-                    if self.peek().await? != Some(b'^') {
-                        return Err(ReadError::Syntax("datatype marker"));
-                    }
-                    self.advance();
-                    return Ok(Some(Token::Datatype));
-                }
-                b'@' => {
-                    self.advance();
-                    let mut tag = Vec::new();
-                    self.scan(&mut tag, Stop::Language, self.limit).await?;
-                    return String::from_utf8(tag)
-                        .map(|tag| Some(Token::Language(tag)))
-                        .map_err(|_| ReadError::Syntax("language tag"));
-                }
-                b'>' => return Err(ReadError::Syntax("Functional-Style token")),
-                _ => {
-                    let mut bytes = std::mem::take(&mut self.scratch);
-                    bytes.clear();
-                    let scanned = self.scan(&mut bytes, Stop::Word, self.limit).await;
-                    let word = Word::from_utf8(&bytes);
-                    self.scratch = bytes;
-                    scanned?;
-                    let word = word.ok_or(ReadError::Syntax("UTF-8 name"))?;
-                    return Ok(Some(Token::Word(word)));
+                Err(failure) => return Err(failure.into_error()),
+                Ok((token, used)) => {
+                    self.source.consume(used - held);
+                    return Ok(token);
                 }
             }
         }
     }
 
-    /// A quoted string after its opening quote. The limit bounds the raw
-    /// bytes, escapes included.
-    async fn quoted(&mut self) -> Result<Token, ReadError> {
-        let mut bytes = Vec::new();
-        let mut escapes = 0;
-        loop {
-            let budget = self.limit - escapes;
-            match self
-                .scan(&mut bytes, Stop::Quoted, budget)
-                .await?
-                .ok_or(ReadError::Syntax("closing quote"))?
-            {
-                b'"' => {
-                    self.advance();
-                    break;
-                }
-                _ => {
-                    self.advance();
-                    let escaped = self
-                        .peek()
-                        .await?
-                        .ok_or(ReadError::Syntax("string escape"))?;
-                    if !matches!(escaped, b'\\' | b'"') {
-                        return Err(ReadError::Syntax("string escape"));
-                    }
-                    self.advance();
-                    escapes += 1;
-                    if bytes.len() + 1 + escapes > self.limit {
-                        return Err(ReadError::TokenLimit { limit: self.limit });
-                    }
-                    bytes.push(escaped);
-                }
-            }
+    /// Lex one token from `bytes`, complete when `eof`, with the number of
+    /// bytes it spans. A token over `limit` bytes is a [`ReadError`].
+    fn lexed(
+        bytes: &[u8],
+        eof: bool,
+        limit: usize,
+    ) -> Result<Result<(Option<Token>, usize), LexFailure>, ReadError> {
+        let mut input: Input<'_> = Partial::new(bytes);
+        if eof {
+            let _ = input.complete();
         }
-        String::from_utf8(bytes)
-            .map(Token::Quoted)
-            .map_err(|_| ReadError::Syntax("UTF-8 string"))
+        let lexeme = match Lexeme::read(&mut input) {
+            Ok(lexeme) => lexeme,
+            Err(failure) => return Ok(Err(failure)),
+        };
+        let rest: &[u8] = &input;
+        let used = bytes.len() - rest.len();
+        if used > limit {
+            return Err(ReadError::TokenLimit { limit });
+        }
+        Ok(Ok((Token::of(lexeme), used)))
     }
 }

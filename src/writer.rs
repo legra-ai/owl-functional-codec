@@ -6,6 +6,7 @@ use owl_structural_model::{
     ClassExpression, DataRange, EntityKind, Individual, ObjectPropertyExpression, OwlLiteral,
     SubObjectPropertyExpression,
 };
+use rdf_winnow::is_blank_node_label;
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 
 use crate::{
@@ -322,7 +323,7 @@ impl Encoder<'_> {
     }
 
     fn blank(&mut self, blank: &BlankNodeId) -> Result<(), WriteError> {
-        if !PrefixTable::valid_local(blank.label()) {
+        if !is_blank_node_label(blank.label()) {
             return Err(WriteError::Unsupported("SPARQL 1.0 blank node label"));
         }
         if blank.scope().as_str().len() > self.limit {

@@ -1,11 +1,9 @@
 //! The document prefix table, backed by [`iri_namespace::PrefixMap`].
 
-use iri_namespace::{
-    Abbreviation, LocalGrammar, NameSyntax, PrefixLabel, PrefixMap, RedeclarationPolicy,
-};
+use iri_namespace::{Abbreviation, NameSyntax, PrefixLabel, PrefixMap, RedeclarationPolicy};
 use iri_rfc3987::Iri;
 
-use crate::{ReadError, checked_iri, lexer::Token, word::Word};
+use crate::{ReadError, lexer::Token, word::Word};
 
 /// The prefixes OWL 2 Functional-Style Syntax predefines (§2.4). A document
 /// may not redeclare them.
@@ -118,46 +116,51 @@ impl PrefixTable {
         token_bytes: usize,
     ) -> Result<Iri<String>, ReadError> {
         match token {
-            Token::FullIri(iri) => checked_iri(iri),
+            Token::FullIri(iri) => Ok(iri),
             Token::Word(name) => self.expand(&name, token_bytes),
             _ => Err(ReadError::Syntax("IRI")),
         }
     }
 
-    /// Expand an abbreviated IRI, bounding the expansion by `token_bytes`.
+    /// Expand an abbreviated IRI the lexer read, bounding the expansion by
+    /// `token_bytes`.
     ///
-    /// The prefix is found among the few bindings without hashing, the local
-    /// name is validated once, and only the namespace's last component is
-    /// read again with it: every bound label was admitted as a `PN_PREFIX`,
-    /// and every namespace was parsed when it was bound.
-    pub(crate) fn expand(&self, name: &str, token_bytes: usize) -> Result<Iri<String>, ReadError> {
-        let invalid = ReadError::Syntax("SPARQL 1.0 abbreviated IRI");
-        let (prefix, local) =
-            Word::split_prefixed(name).ok_or(ReadError::Syntax("abbreviated IRI"))?;
-        let Some(binding) = self.binding(prefix) else {
-            let valid_prefix =
-                PrefixLabel::try_new(prefix).is_ok_and(|label| SYNTAX.accepts_prefix(&label));
-            return Err(if valid_prefix && Self::valid_local(local) {
-                ReadError::UnknownPrefix(prefix.to_owned())
-            } else {
-                invalid
-            });
-        };
+    /// The lexer validated the prefix as a `PN_PREFIX` and the local part
+    /// as a SPARQL 1.0 `PN_LOCAL`, which has no escapes, so the local part
+    /// is its own suffix. The prefix is found among the few bindings
+    /// without hashing, and only the namespace's last component is read
+    /// again with the local part: every namespace was parsed when it was
+    /// bound.
+    pub(crate) fn expand(&self, name: &Word, token_bytes: usize) -> Result<Iri<String>, ReadError> {
+        match name.parts() {
+            // A blank node is lexed as `_:label`; `_` is no `PN_PREFIX`.
+            Some(("_", _)) => Err(ReadError::Syntax("IRI, not a blank node")),
+            Some((prefix, local)) => self.expand_parts(prefix, local, token_bytes),
+            None => Err(ReadError::Syntax("abbreviated IRI")),
+        }
+    }
+
+    /// [`Self::expand`] for a name already split at its colon.
+    pub(crate) fn expand_parts(
+        &self,
+        prefix: &str,
+        local: &str,
+        token_bytes: usize,
+    ) -> Result<Iri<String>, ReadError> {
+        // `prefix:` alone is a prefixName; abbreviatedIRI needs a local part.
+        if local.is_empty() {
+            return Err(ReadError::Syntax("SPARQL 1.0 abbreviated IRI"));
+        }
+        let binding = self
+            .binding(prefix)
+            .ok_or_else(|| ReadError::UnknownPrefix(prefix.to_owned()))?;
         let namespace = binding.namespace.as_str().len();
         if namespace > token_bytes || local.len() > token_bytes - namespace {
-            return Err(if Self::valid_local(local) {
-                ReadError::TokenLimit { limit: token_bytes }
-            } else {
-                invalid
-            });
+            return Err(ReadError::TokenLimit { limit: token_bytes });
         }
-        let suffix = SYNTAX
-            .local_grammar()
-            .and_then(|grammar| grammar.unescape(local).ok())
-            .ok_or(invalid)?;
         binding
             .namespace
-            .with_suffix(suffix.as_str())
+            .with_suffix(local)
             .map_err(|_| ReadError::Syntax("absolute RFC 3987 IRI"))
     }
 
@@ -193,12 +196,6 @@ impl PrefixTable {
             let other = binding.namespace().as_str();
             other.len() > namespace.len() && other.starts_with(namespace)
         })
-    }
-
-    /// Whether `label` is a SPARQL 1.0 `PN_LOCAL`, as used by local names
-    /// and blank node labels.
-    pub(crate) fn valid_local(label: &str) -> bool {
-        LocalGrammar::PnLocalSparql10.validate(label).is_ok()
     }
 
     fn is_standard(name: &str) -> bool {
