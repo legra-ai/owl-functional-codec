@@ -1,6 +1,6 @@
 [package]
 name = "owl-functional-codec"
-version = "0.0.3"
+version = "0.0.4"
 edition = "2024"
 rust-version = "1.99.1"
 description = "Streaming OWL 2 Functional-Style Syntax codec"
