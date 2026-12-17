@@ -1,7 +1,7 @@
 //! The document prefix table, backed by [`iri_namespace::PrefixMap`].
 
 use iri_namespace::{
-    ExpansionError, LocalGrammar, NameSyntax, PrefixLabel, PrefixMap, RedeclarationPolicy,
+    Abbreviation, LocalGrammar, NameSyntax, PrefixLabel, PrefixMap, RedeclarationPolicy,
 };
 use iri_rfc3987::Iri;
 
@@ -29,24 +29,34 @@ pub(crate) enum PrefixRejection {
     Limit,
 }
 
+/// A bound prefix and its namespace as an absolute IRI, which expansion
+/// extends without parsing it again.
+struct Binding {
+    label: PrefixLabel<String>,
+    namespace: Iri<String>,
+}
+
 /// A bounded prefix table for one document.
 pub(crate) struct PrefixTable {
     map: PrefixMap,
+    /// The same bindings as `map`, for expansion. Bounded: the standard
+    /// prefixes plus at most `limit` declarations.
+    bindings: Vec<Binding>,
     declared: usize,
     limit: usize,
 }
 
 impl PrefixTable {
+    /// The syntax the table abbreviates and expands names in.
+    pub(crate) const SYNTAX: NameSyntax = SYNTAX;
+
     /// The reader's table: the standard prefixes are bound but not counted.
     pub(crate) fn with_standard(limit: usize) -> Self {
         let mut table = Self::empty(limit);
         for (label, namespace) in STANDARD {
             let label = PrefixLabel::try_new(label.to_owned()).expect("standard prefix label");
             let namespace = Iri::parse_owned(namespace.to_owned()).expect("standard namespace");
-            table
-                .map
-                .declare(label, namespace)
-                .expect("standard prefixes are distinct");
+            table.insert(label, namespace);
         }
         table
     }
@@ -55,6 +65,7 @@ impl PrefixTable {
     pub(crate) fn empty(limit: usize) -> Self {
         Self {
             map: PrefixMap::new(RedeclarationPolicy::Reject),
+            bindings: Vec::new(),
             declared: 0,
             limit,
         }
@@ -77,44 +88,84 @@ impl PrefixTable {
 
     /// Bind a label returned by [`Self::admit`].
     pub(crate) fn bind(&mut self, label: PrefixLabel<String>, namespace: Iri<String>) {
-        self.map
-            .declare(label, namespace)
-            .expect("admitted label is unbound");
+        self.insert(label, namespace);
         self.declared += 1;
     }
 
+    fn insert(&mut self, label: PrefixLabel<String>, namespace: Iri<String>) {
+        self.bindings.push(Binding {
+            label: label.clone(),
+            namespace: namespace.clone(),
+        });
+        self.map
+            .declare(label, namespace)
+            .expect("an admitted or standard label is unbound");
+    }
+
     /// Expand an abbreviated IRI, bounding the expansion by `token_bytes`.
+    ///
+    /// The prefix is found among the few bindings without hashing, the local
+    /// name is validated once, and only the namespace's last component is
+    /// read again with it: every bound label was admitted as a `PN_PREFIX`,
+    /// and every namespace was parsed when it was bound.
     pub(crate) fn expand(&self, name: &str, token_bytes: usize) -> Result<Iri<String>, ReadError> {
         let invalid = ReadError::Syntax("SPARQL 1.0 abbreviated IRI");
         let (prefix, local) = name
             .split_once(':')
             .ok_or(ReadError::Syntax("abbreviated IRI"))?;
-        let valid_prefix = PrefixLabel::try_new(prefix).is_ok_and(|l| SYNTAX.accepts_prefix(&l));
-        if !valid_prefix || !Self::valid_local(local) {
-            return Err(invalid);
-        }
-        let binding = self
-            .map
-            .get(prefix)
-            .ok_or_else(|| ReadError::UnknownPrefix(prefix.to_owned()))?;
-        let namespace = binding.namespace().as_str().len();
+        let Some(binding) = self
+            .bindings
+            .iter()
+            .find(|binding| binding.label.as_str() == prefix)
+        else {
+            let valid_prefix =
+                PrefixLabel::try_new(prefix).is_ok_and(|label| SYNTAX.accepts_prefix(&label));
+            return Err(if valid_prefix && Self::valid_local(local) {
+                ReadError::UnknownPrefix(prefix.to_owned())
+            } else {
+                invalid
+            });
+        };
+        let namespace = binding.namespace.as_str().len();
         if namespace > token_bytes || local.len() > token_bytes - namespace {
-            return Err(ReadError::TokenLimit { limit: token_bytes });
+            return Err(if Self::valid_local(local) {
+                ReadError::TokenLimit { limit: token_bytes }
+            } else {
+                invalid
+            });
         }
-        self.map
-            .expand(prefix, local, SYNTAX)
-            .map_err(|error| match error {
-                ExpansionError::UnknownPrefix { prefix } => ReadError::UnknownPrefix(prefix),
-                ExpansionError::InvalidIri { .. } => ReadError::Syntax("absolute RFC 3987 IRI"),
-                _ => invalid,
-            })
+        let suffix = SYNTAX
+            .local_grammar()
+            .and_then(|grammar| grammar.unescape(local).ok())
+            .ok_or(invalid)?;
+        binding
+            .namespace
+            .with_suffix(suffix.as_str())
+            .map_err(|_| ReadError::Syntax("absolute RFC 3987 IRI"))
     }
 
-    /// Write `iri` as a prefixed name with a declared prefix, or as a full
-    /// `<IRI>` when no namespace matches or the local part is not a
-    /// SPARQL 1.0 `PN_LOCAL`.
-    pub(crate) fn term(&self, iri: &Iri<String>) -> String {
-        self.map.abbreviate(iri, SYNTAX).render(SYNTAX)
+    /// Abbreviate `iri` with the longest declared namespace: a prefixed name
+    /// when the local part is a SPARQL 1.0 `PN_LOCAL`, else the full IRI.
+    pub(crate) fn abbreviate<'a>(&'a self, iri: &'a str) -> Abbreviation<'a> {
+        self.map.abbreviate_str(iri, SYNTAX)
+    }
+
+    /// Whether `local` is written as itself in a prefixed name: SPARQL 1.0
+    /// `PN_LOCAL` has no escapes, so a valid local name is its own lexical
+    /// form.
+    pub(crate) fn writes_local_verbatim(local: &str) -> bool {
+        SYNTAX
+            .local_grammar()
+            .and_then(|grammar| grammar.escape(local).ok())
+            .is_some_and(|escaped| escaped.as_str() == local)
+    }
+
+    /// Whether a declared namespace strictly extends `namespace`.
+    pub(crate) fn extends(&self, namespace: &str) -> bool {
+        self.map.iter().any(|binding| {
+            let other = binding.namespace().as_str();
+            other.len() > namespace.len() && other.starts_with(namespace)
+        })
     }
 
     /// Whether `label` is a SPARQL 1.0 `PN_LOCAL`, as used by local names

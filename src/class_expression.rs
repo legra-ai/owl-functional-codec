@@ -23,7 +23,8 @@ enum ClassForm {
     },
 }
 
-struct ClassFrame {
+/// An open class constructor awaiting its operands.
+pub(super) struct ClassFrame {
     form: ClassForm,
     operands: Vec<ClassExpression>,
 }
@@ -36,11 +37,26 @@ impl ClassFrame {
         }
     }
 
-    fn accepts_operand(&self) -> bool {
+    /// Add an operand. The first reserves exactly the common count: one for
+    /// a complement, quantifier or cardinality, two for an intersection or
+    /// union, rather than the default four.
+    fn push(&mut self, operand: ClassExpression) {
+        if self.operands.capacity() == 0 {
+            self.operands
+                .reserve_exact(if self.is_n_ary() { 2 } else { 1 });
+        }
+        self.operands.push(operand);
+    }
+
+    fn is_n_ary(&self) -> bool {
         matches!(
             self.form,
             ClassForm::Boolean(BooleanOperator::Intersection | BooleanOperator::Union)
-        ) || self.operands.is_empty()
+        )
+    }
+
+    fn accepts_operand(&self) -> bool {
+        self.is_n_ary() || self.operands.is_empty()
     }
 
     fn finish(mut self) -> Result<ClassExpression, ReadError> {
@@ -94,7 +110,8 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
         &mut self,
         mut token: Token,
     ) -> Result<ClassExpression, ReadError> {
-        let mut frames: Vec<ClassFrame> = Vec::new();
+        let mut frames = std::mem::take(&mut self.class_frames);
+        frames.clear();
         let mut nodes = 0;
         loop {
             let expression = if token == Token::Close {
@@ -113,24 +130,37 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
                     });
                 }
                 reserve_class_node(&mut nodes)?;
-                match self.class_head(token, &mut nodes, frames.len() + 1).await? {
-                    ClassHead::Complete(expression) => expression,
-                    ClassHead::Frame(frame) => {
-                        frames.push(frame);
-                        token = self
-                            .required("class operand or closing parenthesis")
-                            .await?;
-                        continue;
+                if is_iri_token(&token) {
+                    ClassExpression::named(self.expand(token)?)
+                } else {
+                    match self.class_head(token, &mut nodes, frames.len() + 1).await? {
+                        ClassHead::Complete(expression) => expression,
+                        ClassHead::Frame(frame) => {
+                            frames.push(frame);
+                            token = match self.ready_token() {
+                                Some(token) => token,
+                                None => {
+                                    self.required("class operand or closing parenthesis")
+                                        .await?
+                                }
+                            };
+                            continue;
+                        }
                     }
                 }
             };
             let Some(frame) = frames.last_mut() else {
+                self.class_frames = frames;
                 return Ok(expression);
             };
-            frame.operands.push(expression);
-            token = self
-                .required("class operand or closing parenthesis")
-                .await?;
+            frame.push(expression);
+            token = match self.ready_token() {
+                Some(token) => token,
+                None => {
+                    self.required("class operand or closing parenthesis")
+                        .await?
+                }
+            };
         }
     }
 
@@ -159,12 +189,13 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
                 | "DataMinCardinality"
                 | "DataMaxCardinality"
                 | "DataExactCardinality" => {
-                    return self
-                        .data_constructor(word, nodes, depth)
+                    // Boxed: data restrictions nest data ranges, and inlining
+                    // that future would enlarge every class expression's.
+                    return Box::pin(self.data_constructor(word, nodes, depth))
                         .await
                         .map(ClassHead::Complete);
                 }
-                _ if !word.contains(':') => return Err(ReadError::Unsupported(word.clone())),
+                _ if !word.contains(':') => return Err(ReadError::Unsupported(word.to_string())),
                 _ => {
                     return self
                         .expand(token)
@@ -335,7 +366,8 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
         let Token::Word(value) = self.required("nonnegative cardinality").await? else {
             return Err(ReadError::Syntax("nonnegative cardinality"));
         };
-        Cardinality::try_new(value).map_err(|_| ReadError::Syntax("nonnegative cardinality"))
+        Cardinality::try_new(value.into_string())
+            .map_err(|_| ReadError::Syntax("nonnegative cardinality"))
     }
 }
 
