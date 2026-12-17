@@ -70,7 +70,7 @@ impl BufferedToken {
 
     /// The length of the run before the first byte `stop` matches, when that
     /// byte is in `bytes` and the run is within `limit`.
-    fn run(bytes: &[u8], limit: usize, stop: Stop) -> Option<usize> {
+    pub(crate) fn run(bytes: &[u8], limit: usize, stop: Stop) -> Option<usize> {
         let end = bytes.iter().position(|&byte| stop.stops(byte))?;
         (end <= limit).then_some(end)
     }

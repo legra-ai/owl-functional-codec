@@ -14,8 +14,8 @@ use tokio::io::AsyncRead;
 
 use crate::{
     BooleanOperator, EXPRESSION_DEPTH, EXPRESSION_NODES, Event, FunctionalReader, Stage,
-    buffered_token::BufferedToken, class_frame::ClassFrame, is_iri_token, lexer::Token,
-    prefixes::PrefixTable,
+    buffered_token::BufferedToken, checked_iri, class_frame::ClassFrame, prefixes::PrefixTable,
+    stop::Stop, word::Word,
 };
 
 /// Reads tokens from a buffered chunk without consuming it.
@@ -24,6 +24,16 @@ pub(crate) struct ClassCursor<'a> {
     at: usize,
     prefixes: &'a PrefixTable,
     token_bytes: usize,
+}
+
+/// A token as the cursor reads it, borrowed from the chunk: the cursor
+/// gives up on every other kind.
+enum Lexeme<'a> {
+    Close,
+    /// A bare word: a keyword or a prefixed name.
+    Name(&'a str),
+    /// The text of a full IRI, between its brackets.
+    Iri(&'a str),
 }
 
 /// The start of a class expression: complete, or a constructor whose
@@ -62,20 +72,21 @@ impl<'a> ClassCursor<'a> {
         mut self,
         frames: &mut Vec<ClassFrame>,
         operand_limit: usize,
-    ) -> Option<(Axiom, usize)> {
-        let Token::Word(keyword) = self.token()? else {
+    ) -> Option<(Box<Axiom>, usize)> {
+        let Lexeme::Name(keyword) = self.lexeme()? else {
             return None;
         };
-        let axiom = match keyword.as_str() {
+        let axiom = match keyword {
             "SubClassOf" => {
                 self.punctuation(b'(')?;
                 let sub = self.expression(frames)?;
                 let sup = self.expression(frames)?;
-                Axiom::sub_class_of(sub, sup)
+                Box::new(Axiom::sub_class_of(sub, sup))
             }
             "EquivalentClasses" | "DisjointClasses" => {
                 self.punctuation(b'(')?;
-                let mut classes = Vec::new();
+                // Two operands is the common count.
+                let mut classes = Vec::with_capacity(2);
                 while !self.closes() {
                     if classes.len() == operand_limit {
                         return None;
@@ -88,7 +99,7 @@ impl<'a> ClassCursor<'a> {
                     Axiom::disjoint_classes(classes)
                 }
                 .ok()
-                .map(|axiom| (axiom, self.at));
+                .map(|axiom| (Box::new(axiom), self.at));
             }
             _ => return None,
         };
@@ -100,8 +111,8 @@ impl<'a> ClassCursor<'a> {
         frames.clear();
         let mut nodes = 0;
         loop {
-            let token = self.token()?;
-            let expression = if token == Token::Close {
+            let lexeme = self.lexeme()?;
+            let expression = if let Lexeme::Close = lexeme {
                 frames.pop()?.finish().ok()?
             } else {
                 let full = frames
@@ -111,7 +122,7 @@ impl<'a> ClassCursor<'a> {
                     return None;
                 }
                 nodes += 1;
-                match self.head(token)? {
+                match self.head(lexeme)? {
                     Head::Complete(expression) => expression,
                     Head::Frame(frame) => {
                         frames.push(frame);
@@ -126,26 +137,30 @@ impl<'a> ClassCursor<'a> {
         }
     }
 
-    fn head(&mut self, token: Token) -> Option<Head> {
-        if is_iri_token(&token) {
-            return self
-                .iri(token)
-                .map(ClassExpression::named)
-                .map(Head::Complete);
-        }
-        let Token::Word(keyword) = token else {
-            return None;
+    fn head(&mut self, lexeme: Lexeme<'a>) -> Option<Head> {
+        let keyword = match lexeme {
+            Lexeme::Close => return None,
+            Lexeme::Iri(_) => {
+                return self
+                    .iri(lexeme)
+                    .map(ClassExpression::named)
+                    .map(Head::Complete);
+            }
+            Lexeme::Name(name) if Word::split_prefixed(name).is_some() => {
+                return self
+                    .iri(lexeme)
+                    .map(ClassExpression::named)
+                    .map(Head::Complete);
+            }
+            Lexeme::Name(keyword) => keyword,
         };
-        let frame = match keyword.as_str() {
+        let frame = match keyword {
             "ObjectIntersectionOf" => ClassFrame::boolean(BooleanOperator::Intersection),
             "ObjectUnionOf" => ClassFrame::boolean(BooleanOperator::Union),
             "ObjectComplementOf" => ClassFrame::boolean(BooleanOperator::Complement),
             "ObjectSomeValuesFrom" | "ObjectAllValuesFrom" => {
                 self.punctuation(b'(')?;
-                let property = self.token()?;
-                if !is_iri_token(&property) {
-                    return None;
-                }
+                let property = self.lexeme()?;
                 let property = ObjectPropertyExpression::named(self.iri(property)?);
                 let some = keyword == "ObjectSomeValuesFrom";
                 return Some(Head::Frame(ClassFrame::quantifier(some, property)));
@@ -156,18 +171,43 @@ impl<'a> ClassCursor<'a> {
         Some(Head::Frame(frame))
     }
 
-    fn iri(&self, token: Token) -> Option<Iri<String>> {
-        self.prefixes.expand_token(token, self.token_bytes).ok()
+    /// The IRI a full IRI or prefixed name denotes; `None` for anything
+    /// else, keywords included.
+    fn iri(&self, lexeme: Lexeme<'_>) -> Option<Iri<String>> {
+        match lexeme {
+            Lexeme::Iri(text) => checked_iri(text.to_owned()).ok(),
+            Lexeme::Name(name) if Word::split_prefixed(name).is_some() => {
+                self.prefixes.expand(name, self.token_bytes).ok()
+            }
+            _ => None,
+        }
     }
 
-    fn token(&mut self) -> Option<Token> {
-        match BufferedToken::lex(&self.chunk[self.at..], self.token_bytes) {
-            BufferedToken::Complete { token, consumed } => {
-                self.at += consumed;
-                Some(token)
+    /// The next lexeme when it lies wholly in the chunk. Words and IRIs
+    /// are bounded by the token limit, as the reader's lexer bounds them.
+    fn lexeme(&mut self) -> Option<Lexeme<'a>> {
+        let chunk: &'a [u8] = self.chunk;
+        let rest = &chunk[self.at..];
+        let start = BufferedToken::leading_space(rest);
+        let token = &rest[start..];
+        let (lexeme, length) = match token.first()? {
+            b')' => (Lexeme::Close, 1),
+            b'<' => {
+                let body = &token[1..];
+                let end = BufferedToken::run(body, self.token_bytes, Stop::Iri)?;
+                (
+                    Lexeme::Iri(std::str::from_utf8(&body[..end]).ok()?),
+                    end + 2,
+                )
             }
-            BufferedToken::Deferred { .. } => None,
-        }
+            byte if Stop::Word.stops(*byte) => return None,
+            _ => {
+                let end = BufferedToken::run(token, self.token_bytes, Stop::Word)?;
+                (Lexeme::Name(std::str::from_utf8(&token[..end]).ok()?), end)
+            }
+        };
+        self.at += start + length;
+        Some(lexeme)
     }
 
     /// Step over a closing parenthesis when it comes next.
@@ -225,6 +265,6 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
         let (axiom, consumed) = parsed?;
         self.lexer.consume(consumed);
         self.stage = Stage::Axioms;
-        Some(Event::Axiom(Box::new(axiom)))
+        Some(Event::Axiom(axiom))
     }
 }
