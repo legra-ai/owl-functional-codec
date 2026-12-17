@@ -37,11 +37,25 @@ impl ClassFrame {
         }
     }
 
-    fn accepts_operand(&self) -> bool {
+    /// Add an operand. The first reserves exactly the common count: one for
+    /// a complement, quantifier or cardinality, two for an intersection or
+    /// union, rather than the default four.
+    fn push(&mut self, operand: ClassExpression) {
+        if self.operands.capacity() == 0 {
+            self.operands.reserve_exact(if self.is_n_ary() { 2 } else { 1 });
+        }
+        self.operands.push(operand);
+    }
+
+    fn is_n_ary(&self) -> bool {
         matches!(
             self.form,
             ClassForm::Boolean(BooleanOperator::Intersection | BooleanOperator::Union)
-        ) || self.operands.is_empty()
+        )
+    }
+
+    fn accepts_operand(&self) -> bool {
+        self.is_n_ary() || self.operands.is_empty()
     }
 
     fn finish(mut self) -> Result<ClassExpression, ReadError> {
@@ -138,7 +152,7 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
                 self.class_frames = frames;
                 return Ok(expression);
             };
-            frame.operands.push(expression);
+            frame.push(expression);
             token = match self.ready_token() {
                 Some(token) => token,
                 None => {
