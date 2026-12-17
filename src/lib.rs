@@ -953,7 +953,7 @@ fn is_inverse_keyword(token: &Token) -> bool {
 }
 
 fn is_iri_token(token: &Token) -> bool {
-    matches!(token, Token::FullIri(_)) || matches!(token, Token::Word(word) if word.contains(':'))
+    matches!(token, Token::FullIri(_)) || matches!(token, Token::Word(word) if word.is_prefixed())
 }
 
 fn checked_iri(iri: String) -> Result<Iri<String>, ReadError> {

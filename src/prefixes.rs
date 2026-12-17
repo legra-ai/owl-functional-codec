@@ -5,7 +5,7 @@ use iri_namespace::{
 };
 use iri_rfc3987::Iri;
 
-use crate::ReadError;
+use crate::{ReadError, word::Word};
 
 /// The prefixes OWL 2 Functional-Style Syntax predefines (§2.4). A document
 /// may not redeclare them.
@@ -119,9 +119,8 @@ impl PrefixTable {
     /// and every namespace was parsed when it was bound.
     pub(crate) fn expand(&self, name: &str, token_bytes: usize) -> Result<Iri<String>, ReadError> {
         let invalid = ReadError::Syntax("SPARQL 1.0 abbreviated IRI");
-        let (prefix, local) = name
-            .split_once(':')
-            .ok_or(ReadError::Syntax("abbreviated IRI"))?;
+        let (prefix, local) =
+            Word::split_prefixed(name).ok_or(ReadError::Syntax("abbreviated IRI"))?;
         let Some(binding) = self.binding(prefix) else {
             let valid_prefix =
                 PrefixLabel::try_new(prefix).is_ok_and(|label| SYNTAX.accepts_prefix(&label));

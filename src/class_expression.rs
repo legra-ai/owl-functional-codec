@@ -114,7 +114,7 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
                         .await
                         .map(ClassHead::Complete);
                 }
-                _ if !word.contains(':') => return Err(ReadError::Unsupported(word.to_string())),
+                _ if !word.is_prefixed() => return Err(ReadError::Unsupported(word.to_string())),
                 _ => {
                     return self
                         .expand(token)
