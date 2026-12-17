@@ -121,6 +121,12 @@ pub enum ReadError {
         dimension: &'static str,
     },
     PrefixDeclaration,
+    /// A standard prefix (`owl`, `rdf`, `rdfs`, `xsd`) was declared with a
+    /// namespace other than its predefined one.
+    StandardPrefixNamespace {
+        prefix: String,
+        namespace: Iri<String>,
+    },
     UnknownPrefix(String),
     Stopped,
 }
@@ -167,6 +173,11 @@ impl fmt::Display for ReadError {
             Self::PrefixDeclaration => {
                 f.write_str("invalid, duplicate, or reserved prefix declaration")
             }
+            Self::StandardPrefixNamespace { prefix, namespace } => write!(
+                f,
+                "standard prefix {prefix:?} cannot be declared as {:?}",
+                namespace.as_str()
+            ),
             Self::UnknownPrefix(prefix) => write!(f, "undeclared prefix {prefix:?}"),
             Self::Stopped => {
                 f.write_str("reader stopped after an unsuccessful or interrupted event")
@@ -561,6 +572,9 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
             return Err(ReadError::PrefixDeclaration);
         };
         let name = name.strip_suffix(':').ok_or(ReadError::PrefixDeclaration)?;
+        if let Some(standard) = PrefixTable::standard_namespace(name) {
+            return self.standard_prefix(name, standard).await;
+        }
         let label = self
             .prefixes
             .admit(name)
@@ -577,6 +591,31 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
         self.expect(Token::Close, "closing prefix parenthesis")
             .await?;
         self.prefixes.bind(label, namespace.clone());
+        Ok(Event::Prefix {
+            name: name.to_owned(),
+            namespace,
+        })
+    }
+
+    /// A declaration of a predefined prefix, accepted only with its own
+    /// namespace. The table already binds it, so nothing is bound or counted.
+    async fn standard_prefix(
+        &mut self,
+        name: &str,
+        standard: &'static str,
+    ) -> Result<Event, ReadError> {
+        self.expect(Token::Equals, "prefix equals sign").await?;
+        let Token::FullIri(namespace) = self.required("full namespace IRI").await? else {
+            return Err(ReadError::Syntax("full namespace IRI"));
+        };
+        self.expect(Token::Close, "closing prefix parenthesis")
+            .await?;
+        if namespace.as_str() != standard {
+            return Err(ReadError::StandardPrefixNamespace {
+                prefix: name.to_owned(),
+                namespace,
+            });
+        }
         Ok(Event::Prefix {
             name: name.to_owned(),
             namespace,

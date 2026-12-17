@@ -6,7 +6,8 @@ use iri_rfc3987::Iri;
 use crate::{ReadError, lexer::Token, word::Word};
 
 /// The prefixes OWL 2 Functional-Style Syntax predefines (§2.4). A document
-/// may not redeclare them.
+/// may declare them again only with exactly these namespaces (OWL 2
+/// Structural Specification §3.7).
 const STANDARD: [(&str, &str); 4] = [
     ("rdf", "http://www.w3.org/1999/02/22-rdf-syntax-ns#"),
     ("rdfs", "http://www.w3.org/2000/01/rdf-schema#"),
@@ -196,6 +197,14 @@ impl PrefixTable {
             let other = binding.namespace().as_str();
             other.len() > namespace.len() && other.starts_with(namespace)
         })
+    }
+
+    /// The namespace OWL 2 predefines for `name`, if it is a standard prefix.
+    pub(crate) fn standard_namespace(name: &str) -> Option<&'static str> {
+        STANDARD
+            .iter()
+            .find(|(label, _)| *label == name)
+            .map(|(_, namespace)| *namespace)
     }
 
     fn is_standard(name: &str) -> bool {

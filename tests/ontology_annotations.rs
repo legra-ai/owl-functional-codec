@@ -86,20 +86,26 @@ async fn import_after_annotation_and_annotation_after_axiom_are_refused() {
 }
 
 #[tokio::test]
-async fn pinned_primer_header_refuses_redeclaring_standard_prefix() {
-    // OWL 2 Primer (Second Edition), §13. The third declaration is first to fail.
+async fn pinned_primer_header_accepts_redeclaring_standard_prefix() {
+    // OWL 2 Primer (Second Edition), §13, with the standard IRI.
     let source = br#"Prefix(:=<http://example.com/owl/families/>)
 Prefix(otherOnt:=<http://example.org/otherOntologies/families/>)
 Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)"#;
     let mut reader = FunctionalReader::new(source.as_slice(), limits());
-    for _ in 0..2 {
+    for _ in 0..3 {
         assert!(matches!(
             reader.next_event().await,
             Ok(Some(Event::Prefix { .. }))
         ));
     }
+}
+
+#[tokio::test]
+async fn redeclaring_a_standard_prefix_with_another_iri_is_refused() {
+    let source = br#"Prefix(owl:=<http://example.com/not-owl#>)"#;
+    let mut reader = FunctionalReader::new(source.as_slice(), limits());
     assert!(matches!(
         reader.next_event().await,
-        Err(ReadError::PrefixDeclaration)
+        Err(ReadError::StandardPrefixNamespace { .. })
     ));
 }

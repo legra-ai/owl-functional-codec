@@ -45,25 +45,39 @@ async fn events(source: &str) -> Vec<Event> {
 }
 
 #[tokio::test]
-async fn original_primer_refuses_first_reserved_prefix() {
-    // Give the raw fixture capacity for all four prefixes, so this explicitly
-    // distinguishes reserved names from a prefix table resource limit.
+async fn original_primer_redeclares_standard_prefixes_with_their_standard_iris() {
+    // OWL 2 Structural Specification §3.7: predefined prefixes may be declared
+    // with exactly their standard IRIs.
     let mut reader = FunctionalReader::new(
         PRIMER.as_bytes(),
         Limits {
-            prefixes: 4,
+            prefixes: 2,
             ..limits()
         },
     );
-    for name in ["", "otherOnt"] {
-        assert!(
-            matches!(reader.next_event().await.unwrap(), Some(Event::Prefix { name: actual, .. }) if actual == name)
-        );
+    let mut names = Vec::new();
+    let mut total = 0;
+    while let Some(event) = reader.next_event().await.unwrap() {
+        if let Event::Prefix { name, .. } = &event {
+            names.push(name.clone());
+        }
+        total += 1;
     }
-    assert!(matches!(
-        reader.next_event().await,
-        Err(ReadError::PrefixDeclaration)
-    ));
+    assert_eq!(names, ["", "otherOnt", "xsd", "owl"]);
+    assert_eq!(total, 118);
+}
+
+#[tokio::test]
+async fn a_standard_prefix_with_another_iri_is_refused_with_a_typed_error() {
+    let mut reader =
+        FunctionalReader::new(b"Prefix(xsd:=<urn:other#>) Ontology()".as_slice(), limits());
+    match reader.next_event().await {
+        Err(ReadError::StandardPrefixNamespace { prefix, namespace }) => {
+            assert_eq!(prefix, "xsd");
+            assert_eq!(namespace, iri("urn:other#"));
+        }
+        other => panic!("expected StandardPrefixNamespace, got {other:?}"),
+    }
     assert!(matches!(reader.next_event().await, Err(ReadError::Stopped)));
 }
 
