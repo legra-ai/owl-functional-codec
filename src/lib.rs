@@ -3,6 +3,7 @@
 mod annotation;
 mod buffered_token;
 mod class_expression;
+mod class_frame;
 mod lexer;
 mod namespace_cache;
 mod prefixes;
@@ -16,9 +17,9 @@ use std::{fmt, io, num::NonZeroUsize};
 
 use iri_rfc3987::Iri;
 use owl_structural_model::{
-    Annotation, Axiom, AxiomAnnotations, BlankNodeId, ClassExpression, DataRange, Entity,
-    EntityKind, FacetRestriction, Individual, KeyProperties, ObjectPropertyChain,
-    ObjectPropertyExpression, OntologyId, OwlLiteral, SubObjectPropertyExpression, UnorderedPair,
+    Annotation, Axiom, AxiomAnnotations, BlankNodeId, DataRange, Entity, EntityKind,
+    FacetRestriction, Individual, KeyProperties, ObjectPropertyChain, ObjectPropertyExpression,
+    OntologyId, OwlLiteral, SubObjectPropertyExpression, UnorderedPair,
 };
 use tokio::io::AsyncRead;
 
@@ -51,20 +52,6 @@ impl BooleanOperator {
             }
         }
         .map_err(|_| ReadError::Syntax("at least two data range operands"))
-    }
-
-    fn finish_class(self, operands: Vec<ClassExpression>) -> Result<ClassExpression, ReadError> {
-        match self {
-            Self::Intersection => ClassExpression::object_intersection_of(operands),
-            Self::Union => ClassExpression::object_union_of(operands),
-            Self::Complement => {
-                let [operand]: [_; 1] = operands
-                    .try_into()
-                    .map_err(|_| ReadError::Syntax("one class complement operand"))?;
-                return Ok(ClassExpression::object_complement_of(operand));
-            }
-        }
-        .map_err(|_| ReadError::Syntax("at least two boolean class operands"))
     }
 }
 
@@ -216,7 +203,7 @@ pub struct FunctionalReader<R> {
     prefixes: PrefixTable,
     lookahead: Option<Token>,
     /// Open class constructors, reused across class expressions.
-    class_frames: Vec<class_expression::ClassFrame>,
+    class_frames: Vec<class_frame::ClassFrame>,
     blank_scope: Option<Iri<String>>,
     stage: Stage,
     stopped: bool,

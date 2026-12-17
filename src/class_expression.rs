@@ -1,99 +1,10 @@
 use owl_structural_model::{Cardinality, ClassExpression, DataRange, ObjectPropertyExpression};
+
+use crate::class_frame::{CardinalityKind, ClassFrame};
 use tokio::io::AsyncRead;
 
 use super::{BooleanOperator, EXPRESSION_DEPTH, EXPRESSION_NODES, ReadError};
 use super::{FunctionalReader, Token, is_inverse_keyword, is_iri_token};
-
-enum CardinalityKind {
-    Min,
-    Max,
-    Exact,
-}
-
-enum ClassForm {
-    Boolean(BooleanOperator),
-    Quantifier {
-        some: bool,
-        property: ObjectPropertyExpression,
-    },
-    Cardinality {
-        kind: CardinalityKind,
-        count: Cardinality,
-        property: ObjectPropertyExpression,
-    },
-}
-
-/// An open class constructor awaiting its operands.
-pub(super) struct ClassFrame {
-    form: ClassForm,
-    operands: Vec<ClassExpression>,
-}
-
-impl ClassFrame {
-    fn new(form: ClassForm) -> Self {
-        Self {
-            form,
-            operands: Vec::new(),
-        }
-    }
-
-    /// Add an operand. The first reserves exactly the common count: one for
-    /// a complement, quantifier or cardinality, two for an intersection or
-    /// union, rather than the default four.
-    fn push(&mut self, operand: ClassExpression) {
-        if self.operands.capacity() == 0 {
-            self.operands
-                .reserve_exact(if self.is_n_ary() { 2 } else { 1 });
-        }
-        self.operands.push(operand);
-    }
-
-    fn is_n_ary(&self) -> bool {
-        matches!(
-            self.form,
-            ClassForm::Boolean(BooleanOperator::Intersection | BooleanOperator::Union)
-        )
-    }
-
-    fn accepts_operand(&self) -> bool {
-        self.is_n_ary() || self.operands.is_empty()
-    }
-
-    fn finish(mut self) -> Result<ClassExpression, ReadError> {
-        match self.form {
-            ClassForm::Boolean(operator) => operator.finish_class(self.operands),
-            ClassForm::Quantifier { some, property } => {
-                let filler = self
-                    .operands
-                    .pop()
-                    .ok_or(ReadError::Syntax("class restriction filler"))?;
-                Ok(if some {
-                    ClassExpression::object_some_values_from(property, filler)
-                } else {
-                    ClassExpression::object_all_values_from(property, filler)
-                })
-            }
-            ClassForm::Cardinality {
-                kind,
-                count,
-                property,
-            } => {
-                let filler = self.operands.pop();
-                Ok(match kind {
-                    CardinalityKind::Min => {
-                        ClassExpression::object_min_cardinality(count, property, filler)
-                    }
-                    CardinalityKind::Max => {
-                        ClassExpression::object_max_cardinality(count, property, filler)
-                    }
-                    CardinalityKind::Exact => {
-                        ClassExpression::object_exact_cardinality(count, property, filler)
-                    }
-                })
-            }
-        }
-    }
-}
 
 enum ClassHead {
     Complete(ClassExpression),
@@ -120,7 +31,10 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
                     .ok_or(ReadError::Syntax("class expression"))?
                     .finish()?
             } else {
-                if frames.last().is_some_and(|frame| !frame.accepts_operand()) {
+                if frames
+                    .last_mut()
+                    .is_some_and(|frame| !frame.accepts_operand())
+                {
                     return Err(ReadError::Syntax("one class filler or complement operand"));
                 }
                 if frames.len() == EXPRESSION_DEPTH {
@@ -217,7 +131,7 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
         };
         self.expect(Token::Open, "opening class expression parenthesis")
             .await?;
-        Ok(ClassHead::Frame(ClassFrame::new(ClassForm::Boolean(form))))
+        Ok(ClassHead::Frame(ClassFrame::boolean(form)))
     }
 
     /// The head of an object quantifier, the most common restriction. It
@@ -232,10 +146,7 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
         } else {
             self.expand(token).map(ObjectPropertyExpression::named)?
         };
-        Ok(ClassHead::Frame(ClassFrame::new(ClassForm::Quantifier {
-            some,
-            property,
-        })))
+        Ok(ClassHead::Frame(ClassFrame::quantifier(some, property)))
     }
 
     async fn object_constructor(
@@ -281,11 +192,9 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
                     "ObjectExactCardinality" => CardinalityKind::Exact,
                     _ => return Err(ReadError::Unsupported(keyword.to_owned())),
                 };
-                return Ok(ClassHead::Frame(ClassFrame::new(ClassForm::Cardinality {
-                    kind,
-                    count,
-                    property,
-                })));
+                return Ok(ClassHead::Frame(ClassFrame::cardinality(
+                    kind, count, property,
+                )));
             }
         };
         Ok(ClassHead::Complete(expression))
