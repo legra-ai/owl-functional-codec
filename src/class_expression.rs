@@ -2,7 +2,7 @@ use owl_structural_model::{Cardinality, ClassExpression, DataRange, ObjectProper
 use tokio::io::AsyncRead;
 
 use super::{BooleanOperator, EXPRESSION_DEPTH, EXPRESSION_NODES, ReadError};
-use super::{FunctionalReader, Token, is_iri_token};
+use super::{FunctionalReader, Token, is_inverse_keyword, is_iri_token};
 
 enum CardinalityKind {
     Min,
@@ -175,14 +175,19 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
                 "ObjectIntersectionOf" => BooleanOperator::Intersection,
                 "ObjectUnionOf" => BooleanOperator::Union,
                 "ObjectComplementOf" => BooleanOperator::Complement,
-                "ObjectSomeValuesFrom"
-                | "ObjectAllValuesFrom"
-                | "ObjectMinCardinality"
+                "ObjectSomeValuesFrom" => return self.quantifier_head(true).await,
+                "ObjectAllValuesFrom" => return self.quantifier_head(false).await,
+                "ObjectMinCardinality"
                 | "ObjectMaxCardinality"
                 | "ObjectExactCardinality"
                 | "ObjectHasValue"
                 | "ObjectHasSelf"
-                | "ObjectOneOf" => return self.object_constructor(word, nodes).await,
+                | "ObjectOneOf" => {
+                    // Boxed like the data restrictions: these constructors
+                    // nest property and individual parsers, and inlining
+                    // their futures would enlarge every class expression's.
+                    return Box::pin(self.object_constructor(word, nodes)).await;
+                }
                 "DataSomeValuesFrom"
                 | "DataAllValuesFrom"
                 | "DataHasValue"
@@ -213,6 +218,24 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
         self.expect(Token::Open, "opening class expression parenthesis")
             .await?;
         Ok(ClassHead::Frame(ClassFrame::new(ClassForm::Boolean(form))))
+    }
+
+    /// The head of an object quantifier, the most common restriction. It
+    /// awaits only single tokens; the rare inverse property is boxed, so
+    /// the class-expression future stays small.
+    async fn quantifier_head(&mut self, some: bool) -> Result<ClassHead, ReadError> {
+        self.expect(Token::Open, "opening object expression parenthesis")
+            .await?;
+        let token = self.required("object property expression").await?;
+        let property = if is_inverse_keyword(&token) {
+            Box::pin(self.expand_property_expression(token)).await?
+        } else {
+            self.expand(token).map(ObjectPropertyExpression::named)?
+        };
+        Ok(ClassHead::Frame(ClassFrame::new(ClassForm::Quantifier {
+            some,
+            property,
+        })))
     }
 
     async fn object_constructor(
@@ -248,13 +271,6 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
                 self.expect(Token::Close, "closing object restriction parenthesis")
                     .await?;
                 expression
-            }
-            "ObjectSomeValuesFrom" | "ObjectAllValuesFrom" => {
-                let property = self.object_property_expression().await?;
-                return Ok(ClassHead::Frame(ClassFrame::new(ClassForm::Quantifier {
-                    some: keyword == "ObjectSomeValuesFrom",
-                    property,
-                })));
             }
             _ => {
                 let count = self.cardinality().await?;

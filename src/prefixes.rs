@@ -36,6 +36,15 @@ struct Binding {
     namespace: Iri<String>,
 }
 
+impl Binding {
+    /// Whether this binding's label is `prefix`.
+    fn labels(&self, prefix: &str) -> bool {
+        let label = self.label.as_str().as_bytes();
+        let prefix = prefix.as_bytes();
+        label.len() == prefix.len() && label.iter().zip(prefix).all(|(a, b)| a == b)
+    }
+}
+
 /// A bounded prefix table for one document.
 pub(crate) struct PrefixTable {
     map: PrefixMap,
@@ -113,11 +122,7 @@ impl PrefixTable {
         let (prefix, local) = name
             .split_once(':')
             .ok_or(ReadError::Syntax("abbreviated IRI"))?;
-        let Some(binding) = self
-            .bindings
-            .iter()
-            .find(|binding| binding.label.as_str() == prefix)
-        else {
+        let Some(binding) = self.binding(prefix) else {
             let valid_prefix =
                 PrefixLabel::try_new(prefix).is_ok_and(|label| SYNTAX.accepts_prefix(&label));
             return Err(if valid_prefix && Self::valid_local(local) {
@@ -142,6 +147,16 @@ impl PrefixTable {
             .namespace
             .with_suffix(suffix.as_str())
             .map_err(|_| ReadError::Syntax("absolute RFC 3987 IRI"))
+    }
+
+    /// The binding of `prefix`. Declared bindings, which a document uses
+    /// most, are searched before the standard ones, and labels are compared
+    /// inline: a `memcmp` call per candidate label dominated expansion.
+    fn binding(&self, prefix: &str) -> Option<&Binding> {
+        self.bindings
+            .iter()
+            .rev()
+            .find(|binding| binding.labels(prefix))
     }
 
     /// Abbreviate `iri` with the longest declared namespace: a prefixed name

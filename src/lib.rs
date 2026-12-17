@@ -295,7 +295,7 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
         }
         match token {
             Token::Close => {
-                if self.lexer.next().await?.is_some() {
+                if self.lexer.next_unbuffered().await?.is_some() {
                     return Err(ReadError::Syntax("end of document"));
                 }
                 self.stage = Stage::Done;
@@ -690,17 +690,15 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
         &mut self,
         token: Token,
     ) -> Result<ObjectPropertyExpression, ReadError> {
-        match &token {
-            Token::Word(keyword) if keyword == "ObjectInverseOf" => {
-                self.expect(Token::Open, "opening inverse parenthesis")
-                    .await?;
-                let iri = self.required_iri().await?;
-                self.expect(Token::Close, "closing inverse parenthesis")
-                    .await?;
-                Ok(ObjectPropertyExpression::inverse_of(iri))
-            }
-            _ => self.expand(token).map(ObjectPropertyExpression::named),
+        if !is_inverse_keyword(&token) {
+            return self.expand(token).map(ObjectPropertyExpression::named);
         }
+        self.expect(Token::Open, "opening inverse parenthesis")
+            .await?;
+        let iri = self.required_iri().await?;
+        self.expect(Token::Close, "closing inverse parenthesis")
+            .await?;
+        Ok(ObjectPropertyExpression::inverse_of(iri))
     }
 
     async fn nary_class_axiom(&mut self, keyword: &str) -> Result<Axiom, ReadError> {
@@ -911,7 +909,10 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
         if let Some(token) = self.ready_token() {
             return Ok(token);
         }
-        self.lexer.next().await?.ok_or(ReadError::Syntax(expected))
+        self.lexer
+            .next_unbuffered()
+            .await?
+            .ok_or(ReadError::Syntax(expected))
     }
 
     /// The lookahead token or a token already buffered, without awaiting.
@@ -951,6 +952,11 @@ fn reserve_data_range_node(nodes: &mut usize) -> Result<(), ReadError> {
     }
     *nodes += 1;
     Ok(())
+}
+
+/// Whether `token` opens an `ObjectInverseOf` property expression.
+fn is_inverse_keyword(token: &Token) -> bool {
+    matches!(token, Token::Word(keyword) if keyword == "ObjectInverseOf")
 }
 
 fn is_iri_token(token: &Token) -> bool {

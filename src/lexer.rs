@@ -1,3 +1,5 @@
+use std::{future::Future, pin::Pin};
+
 use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 
 use crate::{ReadError, buffered_token::BufferedToken, stop::Stop, word::Word};
@@ -13,6 +15,10 @@ pub(super) enum Token {
     Datatype,
     Language(String),
 }
+
+/// The boxed future of [`Lexer::next_unbuffered`].
+pub(super) type UnbufferedToken<'a> =
+    Pin<Box<dyn Future<Output = Result<Option<Token>, ReadError>> + 'a>>;
 
 pub(super) struct Lexer<R> {
     source: BufReader<R>,
@@ -110,6 +116,15 @@ impl<R: AsyncRead + Unpin> Lexer<R> {
                 None
             }
         }
+    }
+
+    /// [`Self::next`] behind a box, for callers that have already tried
+    /// [`Self::buffered`]: only tokens that cross the end of the read-ahead
+    /// buffer get here, so the parser's futures carry a pointer instead of
+    /// the byte-wise lexer's state.
+    #[cold]
+    pub(super) fn next_unbuffered(&mut self) -> UnbufferedToken<'_> {
+        Box::pin(self.next())
     }
 
     pub(super) async fn next(&mut self) -> Result<Option<Token>, ReadError> {
