@@ -2,6 +2,7 @@
 
 mod annotation;
 mod buffered_token;
+mod class_cursor;
 mod class_expression;
 mod class_frame;
 mod lexer;
@@ -696,6 +697,12 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
         };
         let mut classes = Vec::new();
         loop {
+            if classes.len() < self.class_operand_limit
+                && let Some(class) = self.buffered_class_expression()
+            {
+                classes.push(class);
+                continue;
+            }
             let token = self
                 .required("class operand or closing parenthesis")
                 .await?;
@@ -928,11 +935,8 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
     }
 
     fn expand(&self, token: Token) -> Result<Iri<String>, ReadError> {
-        match token {
-            Token::FullIri(iri) => checked_iri(iri),
-            Token::Word(name) => self.prefixes.expand(&name, self.limits.token_bytes.get()),
-            _ => Err(ReadError::Syntax("IRI")),
-        }
+        self.prefixes
+            .expand_token(token, self.limits.token_bytes.get())
     }
 }
 

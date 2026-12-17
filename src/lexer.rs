@@ -130,6 +130,17 @@ impl<R: AsyncRead + Unpin> Lexer<R> {
         }
     }
 
+    /// The bytes already buffered, for parsers that consume them only
+    /// once they succeed.
+    pub(super) fn buffer(&self) -> &[u8] {
+        self.source.buffer()
+    }
+
+    /// Consume `count` bytes of [`Self::buffer`].
+    pub(super) fn consume(&mut self, count: usize) {
+        self.source.consume(count);
+    }
+
     /// Consume the one-byte token `byte` when it is the next token in the
     /// bytes already buffered, without building a [`Token`]. Leading
     /// whitespace is skipped either way; any other byte is left for

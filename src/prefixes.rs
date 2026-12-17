@@ -5,7 +5,7 @@ use iri_namespace::{
 };
 use iri_rfc3987::Iri;
 
-use crate::{ReadError, word::Word};
+use crate::{ReadError, checked_iri, lexer::Token, word::Word};
 
 /// The prefixes OWL 2 Functional-Style Syntax predefines (§2.4). A document
 /// may not redeclare them.
@@ -109,6 +109,19 @@ impl PrefixTable {
         self.map
             .declare(label, namespace)
             .expect("an admitted or standard label is unbound");
+    }
+
+    /// The IRI a full-IRI or prefixed-name token denotes.
+    pub(crate) fn expand_token(
+        &self,
+        token: Token,
+        token_bytes: usize,
+    ) -> Result<Iri<String>, ReadError> {
+        match token {
+            Token::FullIri(iri) => checked_iri(iri),
+            Token::Word(name) => self.expand(&name, token_bytes),
+            _ => Err(ReadError::Syntax("IRI")),
+        }
     }
 
     /// Expand an abbreviated IRI, bounding the expansion by `token_bytes`.

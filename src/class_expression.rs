@@ -13,6 +13,9 @@ enum ClassHead {
 
 impl<R: AsyncRead + Unpin> FunctionalReader<R> {
     pub(super) async fn class_expression(&mut self) -> Result<ClassExpression, ReadError> {
+        if let Some(expression) = self.buffered_class_expression() {
+            return Ok(expression);
+        }
         let token = self.required("class expression").await?;
         self.class_expression_from(token).await
     }
