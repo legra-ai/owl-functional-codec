@@ -5,10 +5,10 @@ mod buffered_token;
 mod class_cursor;
 mod class_expression;
 mod class_frame;
+mod lexeme;
 mod lexer;
 mod namespace_cache;
 mod prefixes;
-mod stop;
 mod word;
 mod writer;
 
@@ -574,7 +574,6 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
         let Token::FullIri(namespace) = self.required("full namespace IRI").await? else {
             return Err(ReadError::Syntax("full namespace IRI"));
         };
-        let namespace = checked_iri(namespace)?;
         self.expect(Token::Close, "closing prefix parenthesis")
             .await?;
         self.prefixes.bind(label, namespace.clone());
@@ -655,9 +654,7 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
         if let Token::Word(word) = &token
             && let Some(label) = word.strip_prefix("_:")
         {
-            if !PrefixTable::valid_local(label) {
-                return Err(ReadError::Syntax("SPARQL 1.0 blank node label"));
-            }
+            // The lexer read the label as a SPARQL 1.0 blank node label.
             let scope = self.blank_scope.as_ref().ok_or_else(|| {
                 ReadError::Unsupported("anonymous individual requires a document scope".to_owned())
             })?;
@@ -961,10 +958,6 @@ fn is_inverse_keyword(token: &Token) -> bool {
 
 fn is_iri_token(token: &Token) -> bool {
     matches!(token, Token::FullIri(_)) || matches!(token, Token::Word(word) if word.is_prefixed())
-}
-
-fn checked_iri(iri: String) -> Result<Iri<String>, ReadError> {
-    Iri::parse_owned(iri).map_err(|_| ReadError::Syntax("absolute RFC 3987 IRI"))
 }
 
 type PropertyAxiomBuilder = fn(ObjectPropertyExpression) -> Axiom;

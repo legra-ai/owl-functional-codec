@@ -278,9 +278,9 @@ dependencies = [
 
 [[package]]
 name = "iri-namespace"
-version = "0.2.29"
+version = "0.2.32"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "099ae5d05e396126b27b804cc048c5004cdbe4b3efb00546049ac08f883d964f"
+checksum = "fe72374c4d25819b0cb0cac8a753993dd63ad4943fe89c76835726f8631cd90d"
 dependencies = [
  "borrow-or-share",
  "iri-rfc3987",
@@ -291,9 +291,9 @@ dependencies = [
 
 [[package]]
 name = "iri-rfc3987"
-version = "0.3.23"
+version = "0.3.24"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d2d02bf2e01cc5bce52826f06cdad9e175213a8a5904c61c315b8a5ef1597656"
+checksum = "08e2b9233cadcbbddf2080709c37b205aba9be54ab4a20e313b3dd560461ccec"
 dependencies = [
  "borrow-or-share",
  "ref-cast",
@@ -382,9 +382,11 @@ dependencies = [
  "iri-rfc3987",
  "owl-structural-model",
  "rdf-structural-model",
+ "rdf-winnow",
  "snomed-core",
  "snomed-owl",
  "tokio",
+ "winnow",
 ]
 
 [[package]]
@@ -619,6 +621,19 @@ dependencies = [
  "rhusky",
  "serde",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "rdf-winnow"
+version = "0.1.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7b468048ad373fc7ff9abd88444e9f77a9de393ca413e011949ad70212e68a30"
+dependencies = [
+ "iri-namespace",
+ "iri-rfc3987",
+ "memchr",
+ "rhusky",
+ "winnow",
 ]
 
 [[package]]
@@ -963,4 +978,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc"
 dependencies = [
  "windows-link",
+]
+
+[[package]]
+name = "winnow"
+version = "1.0.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
+dependencies = [
+ "memchr",
 ]
