@@ -3,6 +3,11 @@
 //! reader, streaming reader and writer), horned-pest (pest OFN reader) and
 //! snomed-owl (the SNOMED CT axiom subset, one axiom per call).
 //!
+//! Not compared: horned-functional 0.4 is built on horned-owl 0.11 and does
+//! not build against horned-owl 7 (its reader moved into `horned_owl::io::ofn`);
+//! tree-sitter-owl-fn yields a concrete syntax tree, not OWL axioms; and
+//! horned-macro expands syntax at compile time.
+//!
 //! Run with `cargo bench --bench comparison`. `BENCH_CLASSES` sets the size
 //! of the generated ontology; without `--bench`, as under `cargo test`, a
 //! small corpus runs as a smoke test. `BENCH_SUBJECT=<index>` runs only that
