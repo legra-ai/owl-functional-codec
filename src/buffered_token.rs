@@ -16,10 +16,7 @@ impl BufferedToken {
     /// Lex the first token of `chunk` if it ends inside `chunk` and is at
     /// most `limit` bytes long.
     pub(crate) fn lex(chunk: &[u8], limit: usize) -> Self {
-        let skipped = chunk
-            .iter()
-            .position(|byte| !matches!(byte, b' ' | b'\t' | b'\r' | b'\n'))
-            .unwrap_or(chunk.len());
+        let skipped = Self::leading_space(chunk);
         let rest = &chunk[skipped..];
         match Self::token(rest, limit) {
             Some((token, length)) => Self::Complete {
@@ -28,6 +25,14 @@ impl BufferedToken {
             },
             None => Self::Deferred { skipped },
         }
+    }
+
+    /// The number of whitespace bytes `chunk` starts with.
+    pub(crate) fn leading_space(chunk: &[u8]) -> usize {
+        chunk
+            .iter()
+            .position(|byte| !matches!(byte, b' ' | b'\t' | b'\r' | b'\n'))
+            .unwrap_or(chunk.len())
     }
 
     fn token(rest: &[u8], limit: usize) -> Option<(Token, usize)> {
@@ -65,7 +70,7 @@ impl BufferedToken {
 
     /// The length of the run before the first byte `stop` matches, when that
     /// byte is in `bytes` and the run is within `limit`.
-    fn run(bytes: &[u8], limit: usize, stop: Stop) -> Option<usize> {
+    pub(crate) fn run(bytes: &[u8], limit: usize, stop: Stop) -> Option<usize> {
         let end = bytes.iter().position(|&byte| stop.stops(byte))?;
         (end <= limit).then_some(end)
     }

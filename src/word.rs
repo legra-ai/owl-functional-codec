@@ -31,6 +31,19 @@ impl Word {
         })
     }
 
+    /// The word split at its first `:` into a prefix and a local part, when
+    /// it is a prefixed name. Words are short, so an inline scan beats the
+    /// `memchr` call behind [`str::split_once`].
+    pub(crate) fn split_prefixed(text: &str) -> Option<(&str, &str)> {
+        let colon = text.bytes().position(|byte| byte == b':')?;
+        Some((&text[..colon], &text[colon + 1..]))
+    }
+
+    /// Whether the word is a prefixed name (or blank node label).
+    pub(crate) fn is_prefixed(&self) -> bool {
+        self.bytes().any(|byte| byte == b':')
+    }
+
     /// The word as an owned string.
     pub(crate) fn into_string(self) -> String {
         match self {

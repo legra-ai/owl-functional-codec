@@ -1,3 +1,5 @@
+use std::{future::Future, pin::Pin};
+
 use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 
 use crate::{ReadError, buffered_token::BufferedToken, stop::Stop, word::Word};
@@ -12,6 +14,22 @@ pub(super) enum Token {
     Quoted(String),
     Datatype,
     Language(String),
+}
+
+/// The boxed future of [`Lexer::next_unbuffered`].
+pub(super) type UnbufferedToken<'a> =
+    Pin<Box<dyn Future<Output = Result<Option<Token>, ReadError>> + 'a>>;
+
+impl Token {
+    /// The byte of a one-byte punctuation token.
+    pub(super) fn punctuation(&self) -> Option<u8> {
+        match self {
+            Self::Open => Some(b'('),
+            Self::Close => Some(b')'),
+            Self::Equals => Some(b'='),
+            _ => None,
+        }
+    }
 }
 
 pub(super) struct Lexer<R> {
@@ -110,6 +128,38 @@ impl<R: AsyncRead + Unpin> Lexer<R> {
                 None
             }
         }
+    }
+
+    /// The bytes already buffered, for parsers that consume them only
+    /// once they succeed.
+    pub(super) fn buffer(&self) -> &[u8] {
+        self.source.buffer()
+    }
+
+    /// Consume `count` bytes of [`Self::buffer`].
+    pub(super) fn consume(&mut self, count: usize) {
+        self.source.consume(count);
+    }
+
+    /// Consume the one-byte token `byte` when it is the next token in the
+    /// bytes already buffered, without building a [`Token`]. Leading
+    /// whitespace is skipped either way; any other byte is left for
+    /// [`Self::buffered`] or [`Self::next`].
+    pub(super) fn take_buffered(&mut self, byte: u8) -> bool {
+        let buffer = self.source.buffer();
+        let skipped = BufferedToken::leading_space(buffer);
+        let found = buffer.get(skipped) == Some(&byte);
+        self.source.consume(skipped + usize::from(found));
+        found
+    }
+
+    /// [`Self::next`] behind a box, for callers that have already tried
+    /// [`Self::buffered`]: only tokens that cross the end of the read-ahead
+    /// buffer get here, so the parser's futures carry a pointer instead of
+    /// the byte-wise lexer's state.
+    #[cold]
+    pub(super) fn next_unbuffered(&mut self) -> UnbufferedToken<'_> {
+        Box::pin(self.next())
     }
 
     pub(super) async fn next(&mut self) -> Result<Option<Token>, ReadError> {

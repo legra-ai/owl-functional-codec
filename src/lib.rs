@@ -2,7 +2,9 @@
 
 mod annotation;
 mod buffered_token;
+mod class_cursor;
 mod class_expression;
+mod class_frame;
 mod lexer;
 mod namespace_cache;
 mod prefixes;
@@ -16,9 +18,9 @@ use std::{fmt, io, num::NonZeroUsize};
 
 use iri_rfc3987::Iri;
 use owl_structural_model::{
-    Annotation, Axiom, AxiomAnnotations, BlankNodeId, ClassExpression, DataRange, Entity,
-    EntityKind, FacetRestriction, Individual, KeyProperties, ObjectPropertyChain,
-    ObjectPropertyExpression, OntologyId, OwlLiteral, SubObjectPropertyExpression, UnorderedPair,
+    Annotation, Axiom, AxiomAnnotations, BlankNodeId, DataRange, Entity, EntityKind,
+    FacetRestriction, Individual, KeyProperties, ObjectPropertyChain, ObjectPropertyExpression,
+    OntologyId, OwlLiteral, SubObjectPropertyExpression, UnorderedPair,
 };
 use tokio::io::AsyncRead;
 
@@ -51,20 +53,6 @@ impl BooleanOperator {
             }
         }
         .map_err(|_| ReadError::Syntax("at least two data range operands"))
-    }
-
-    fn finish_class(self, operands: Vec<ClassExpression>) -> Result<ClassExpression, ReadError> {
-        match self {
-            Self::Intersection => ClassExpression::object_intersection_of(operands),
-            Self::Union => ClassExpression::object_union_of(operands),
-            Self::Complement => {
-                let [operand]: [_; 1] = operands
-                    .try_into()
-                    .map_err(|_| ReadError::Syntax("one class complement operand"))?;
-                return Ok(ClassExpression::object_complement_of(operand));
-            }
-        }
-        .map_err(|_| ReadError::Syntax("at least two boolean class operands"))
     }
 }
 
@@ -216,7 +204,7 @@ pub struct FunctionalReader<R> {
     prefixes: PrefixTable,
     lookahead: Option<Token>,
     /// Open class constructors, reused across class expressions.
-    class_frames: Vec<class_expression::ClassFrame>,
+    class_frames: Vec<class_frame::ClassFrame>,
     blank_scope: Option<Iri<String>>,
     stage: Stage,
     stopped: bool,
@@ -271,6 +259,9 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
         if self.stage == Stage::Done {
             return Ok(None);
         }
+        if let Some(event) = self.buffered_class_axiom() {
+            return Ok(Some(event));
+        }
         self.stopped = true;
         let event = self.parse_event().await?;
         self.stopped = false;
@@ -295,7 +286,7 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
         }
         match token {
             Token::Close => {
-                if self.lexer.next().await?.is_some() {
+                if self.lexer.next_unbuffered().await?.is_some() {
                     return Err(ReadError::Syntax("end of document"));
                 }
                 self.stage = Stage::Done;
@@ -690,17 +681,15 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
         &mut self,
         token: Token,
     ) -> Result<ObjectPropertyExpression, ReadError> {
-        match &token {
-            Token::Word(keyword) if keyword == "ObjectInverseOf" => {
-                self.expect(Token::Open, "opening inverse parenthesis")
-                    .await?;
-                let iri = self.required_iri().await?;
-                self.expect(Token::Close, "closing inverse parenthesis")
-                    .await?;
-                Ok(ObjectPropertyExpression::inverse_of(iri))
-            }
-            _ => self.expand(token).map(ObjectPropertyExpression::named),
+        if !is_inverse_keyword(&token) {
+            return self.expand(token).map(ObjectPropertyExpression::named);
         }
+        self.expect(Token::Open, "opening inverse parenthesis")
+            .await?;
+        let iri = self.required_iri().await?;
+        self.expect(Token::Close, "closing inverse parenthesis")
+            .await?;
+        Ok(ObjectPropertyExpression::inverse_of(iri))
     }
 
     async fn nary_class_axiom(&mut self, keyword: &str) -> Result<Axiom, ReadError> {
@@ -711,6 +700,12 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
         };
         let mut classes = Vec::new();
         loop {
+            if classes.len() < self.class_operand_limit
+                && let Some(class) = self.buffered_class_expression()
+            {
+                classes.push(class);
+                continue;
+            }
             let token = self
                 .required("class operand or closing parenthesis")
                 .await?;
@@ -911,7 +906,10 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
         if let Some(token) = self.ready_token() {
             return Ok(token);
         }
-        self.lexer.next().await?.ok_or(ReadError::Syntax(expected))
+        self.lexer
+            .next_unbuffered()
+            .await?
+            .ok_or(ReadError::Syntax(expected))
     }
 
     /// The lookahead token or a token already buffered, without awaiting.
@@ -922,6 +920,12 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
     }
 
     async fn expect(&mut self, token: Token, expected: &'static str) -> Result<(), ReadError> {
+        if self.lookahead.is_none()
+            && let Some(byte) = token.punctuation()
+            && self.lexer.take_buffered(byte)
+        {
+            return Ok(());
+        }
         let actual = match self.ready_token() {
             Some(actual) => actual,
             None => self.required(expected).await?,
@@ -934,11 +938,8 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
     }
 
     fn expand(&self, token: Token) -> Result<Iri<String>, ReadError> {
-        match token {
-            Token::FullIri(iri) => checked_iri(iri),
-            Token::Word(name) => self.prefixes.expand(&name, self.limits.token_bytes.get()),
-            _ => Err(ReadError::Syntax("IRI")),
-        }
+        self.prefixes
+            .expand_token(token, self.limits.token_bytes.get())
     }
 }
 
@@ -953,8 +954,13 @@ fn reserve_data_range_node(nodes: &mut usize) -> Result<(), ReadError> {
     Ok(())
 }
 
+/// Whether `token` opens an `ObjectInverseOf` property expression.
+fn is_inverse_keyword(token: &Token) -> bool {
+    matches!(token, Token::Word(keyword) if keyword == "ObjectInverseOf")
+}
+
 fn is_iri_token(token: &Token) -> bool {
-    matches!(token, Token::FullIri(_)) || matches!(token, Token::Word(word) if word.contains(':'))
+    matches!(token, Token::FullIri(_)) || matches!(token, Token::Word(word) if word.is_prefixed())
 }
 
 fn checked_iri(iri: String) -> Result<Iri<String>, ReadError> {

@@ -253,7 +253,7 @@ dependencies = [
  "oxrdf",
  "oxrdfio",
  "quick-xml 0.41.0",
- "rustc-hash",
+ "rustc-hash 1.1.0",
 ]
 
 [[package]]
@@ -278,13 +278,14 @@ dependencies = [
 
 [[package]]
 name = "iri-namespace"
-version = "0.2.27"
+version = "0.2.29"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "178751a3605c068810039638b98e9a22ae4561ccbf6e4406f1e1ceab0be0ac95"
+checksum = "099ae5d05e396126b27b804cc048c5004cdbe4b3efb00546049ac08f883d964f"
 dependencies = [
  "borrow-or-share",
  "iri-rfc3987",
  "rhusky",
+ "rustc-hash 2.1.5",
  "serde",
 ]
 
@@ -655,6 +656,12 @@ name = "rustc-hash"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "08d43f7aa6b08d49f382cde6a7982047c3426db949b1424bc4b7ec9ae12c6ce2"
+
+[[package]]
+name = "rustc-hash"
+version = "2.1.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2af34bff64b5830c0d8e220b4e63492bc310b6abc7a97cd7dd4e28899b98ffbf"
 
 [[package]]
 name = "rustix"

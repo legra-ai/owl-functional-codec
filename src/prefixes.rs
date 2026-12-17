@@ -5,7 +5,7 @@ use iri_namespace::{
 };
 use iri_rfc3987::Iri;
 
-use crate::ReadError;
+use crate::{ReadError, checked_iri, lexer::Token, word::Word};
 
 /// The prefixes OWL 2 Functional-Style Syntax predefines (§2.4). A document
 /// may not redeclare them.
@@ -34,6 +34,15 @@ pub(crate) enum PrefixRejection {
 struct Binding {
     label: PrefixLabel<String>,
     namespace: Iri<String>,
+}
+
+impl Binding {
+    /// Whether this binding's label is `prefix`.
+    fn labels(&self, prefix: &str) -> bool {
+        let label = self.label.as_str().as_bytes();
+        let prefix = prefix.as_bytes();
+        label.len() == prefix.len() && label.iter().zip(prefix).all(|(a, b)| a == b)
+    }
 }
 
 /// A bounded prefix table for one document.
@@ -102,6 +111,19 @@ impl PrefixTable {
             .expect("an admitted or standard label is unbound");
     }
 
+    /// The IRI a full-IRI or prefixed-name token denotes.
+    pub(crate) fn expand_token(
+        &self,
+        token: Token,
+        token_bytes: usize,
+    ) -> Result<Iri<String>, ReadError> {
+        match token {
+            Token::FullIri(iri) => checked_iri(iri),
+            Token::Word(name) => self.expand(&name, token_bytes),
+            _ => Err(ReadError::Syntax("IRI")),
+        }
+    }
+
     /// Expand an abbreviated IRI, bounding the expansion by `token_bytes`.
     ///
     /// The prefix is found among the few bindings without hashing, the local
@@ -110,14 +132,9 @@ impl PrefixTable {
     /// and every namespace was parsed when it was bound.
     pub(crate) fn expand(&self, name: &str, token_bytes: usize) -> Result<Iri<String>, ReadError> {
         let invalid = ReadError::Syntax("SPARQL 1.0 abbreviated IRI");
-        let (prefix, local) = name
-            .split_once(':')
-            .ok_or(ReadError::Syntax("abbreviated IRI"))?;
-        let Some(binding) = self
-            .bindings
-            .iter()
-            .find(|binding| binding.label.as_str() == prefix)
-        else {
+        let (prefix, local) =
+            Word::split_prefixed(name).ok_or(ReadError::Syntax("abbreviated IRI"))?;
+        let Some(binding) = self.binding(prefix) else {
             let valid_prefix =
                 PrefixLabel::try_new(prefix).is_ok_and(|label| SYNTAX.accepts_prefix(&label));
             return Err(if valid_prefix && Self::valid_local(local) {
@@ -142,6 +159,16 @@ impl PrefixTable {
             .namespace
             .with_suffix(suffix.as_str())
             .map_err(|_| ReadError::Syntax("absolute RFC 3987 IRI"))
+    }
+
+    /// The binding of `prefix`. Declared bindings, which a document uses
+    /// most, are searched before the standard ones, and labels are compared
+    /// inline: a `memcmp` call per candidate label dominated expansion.
+    fn binding(&self, prefix: &str) -> Option<&Binding> {
+        self.bindings
+            .iter()
+            .rev()
+            .find(|binding| binding.labels(prefix))
     }
 
     /// Abbreviate `iri` with the longest declared namespace: a prefixed name
