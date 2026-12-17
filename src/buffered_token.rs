@@ -1,9 +1,6 @@
 //! Lexing a token that lies wholly inside the read-ahead buffer.
 
-use crate::{
-    lexer::{Stop, Token},
-    word::Word,
-};
+use crate::{lexer::Token, stop::Stop, word::Word};
 
 /// The outcome of lexing the start of a buffered chunk without awaiting.
 pub(crate) enum BufferedToken {

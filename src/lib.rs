@@ -6,6 +6,7 @@ mod class_expression;
 mod lexer;
 mod namespace_cache;
 mod prefixes;
+mod stop;
 mod word;
 mod writer;
 
@@ -900,6 +901,9 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
 
     async fn required(&mut self, expected: &'static str) -> Result<Token, ReadError> {
         if let Some(token) = self.lookahead.take() {
+            return Ok(token);
+        }
+        if let Some(token) = self.lexer.buffered() {
             return Ok(token);
         }
         self.lexer.next().await?.ok_or(ReadError::Syntax(expected))

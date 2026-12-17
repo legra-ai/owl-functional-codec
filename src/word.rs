@@ -18,7 +18,9 @@ pub(crate) enum Word {
 impl Word {
     /// The word for `bytes`, if they are UTF-8.
     pub(crate) fn from_utf8(bytes: &[u8]) -> Option<Self> {
-        std::str::from_utf8(bytes).ok()?;
+        if !bytes.is_ascii() {
+            std::str::from_utf8(bytes).ok()?;
+        }
         Some(match u8::try_from(bytes.len()) {
             Ok(len) if bytes.len() <= INLINE => {
                 let mut inline = [0; INLINE];
@@ -43,7 +45,7 @@ impl Word {
     pub(crate) fn as_str(&self) -> &str {
         match self {
             Self::Inline { len, bytes } => {
-                // SAFETY: `from_utf8` checked that these bytes are UTF-8.
+                // SAFETY: `from_utf8` checked that these bytes are ASCII or UTF-8.
                 unsafe { std::str::from_utf8_unchecked(&bytes[..usize::from(*len)]) }
             }
             Self::Heap(text) => text,

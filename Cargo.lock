@@ -278,9 +278,9 @@ dependencies = [
 
 [[package]]
 name = "iri-namespace"
-version = "0.2.25"
+version = "0.2.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "99155fbd6126e09a4b60b3acbe9fcb8f4b6b15910c07f8a90b9c5400f4d7c3bd"
+checksum = "178751a3605c068810039638b98e9a22ae4561ccbf6e4406f1e1ceab0be0ac95"
 dependencies = [
  "borrow-or-share",
  "iri-rfc3987",
@@ -388,10 +388,11 @@ dependencies = [
 
 [[package]]
 name = "owl-structural-model"
-version = "2.3.29"
+version = "2.3.31"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "29f91c84f30142f96a6ffdfe3693e2c1502aa593bbb43821d375abddb903e914"
+checksum = "2aa0a9566f3e8fd762521a9a001bf8a5a930cc9d4959c9d77a71c0310c3253e0"
 dependencies = [
+ "futures-core",
  "iri-rfc3987",
  "rdf-structural-model",
  "rhusky",
@@ -608,9 +609,9 @@ checksum = "63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69"
 
 [[package]]
 name = "rdf-structural-model"
-version = "0.7.32"
+version = "0.7.33"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "af16cedb31ecec58be2843c8ad2787a9acf38c1ff708c7496004682ca70d9ae9"
+checksum = "7199751273691d244141e76c989e592c5d82d970fa7edd9f8774f7d469a5976f"
 dependencies = [
  "borrow-or-share",
  "iri-rfc3987",

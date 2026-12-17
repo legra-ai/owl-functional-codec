@@ -1,6 +1,6 @@
 use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 
-use crate::{ReadError, buffered_token::BufferedToken, word::Word};
+use crate::{ReadError, buffered_token::BufferedToken, stop::Stop, word::Word};
 
 #[derive(PartialEq, Eq)]
 pub(super) enum Token {
@@ -12,47 +12,6 @@ pub(super) enum Token {
     Quoted(String),
     Datatype,
     Language(String),
-}
-
-/// Byte classes the lexer scans for, one table lookup per byte.
-#[derive(Clone, Copy)]
-pub(crate) enum Stop {
-    /// End of a bare word (whitespace or a delimiter).
-    Word,
-    /// End of a full IRI.
-    Iri,
-    /// End of a comment line.
-    Comment,
-    /// A closing quote or an escape inside a string.
-    Quoted,
-    /// End of a language tag.
-    Language,
-}
-
-impl Stop {
-    pub(crate) fn stops(self, byte: u8) -> bool {
-        match self {
-            Self::Word => matches!(
-                byte,
-                b' ' | b'\t'
-                    | b'\r'
-                    | b'\n'
-                    | b'#'
-                    | b'('
-                    | b')'
-                    | b'='
-                    | b'<'
-                    | b'>'
-                    | b'@'
-                    | b'^'
-                    | b'"'
-            ),
-            Self::Iri => byte == b'>',
-            Self::Comment => matches!(byte, b'\r' | b'\n'),
-            Self::Quoted => matches!(byte, b'"' | b'\\'),
-            Self::Language => !(byte.is_ascii_alphanumeric() || byte == b'-'),
-        }
-    }
 }
 
 pub(super) struct Lexer<R> {
@@ -138,7 +97,25 @@ impl<R: AsyncRead + Unpin> Lexer<R> {
         }
     }
 
+    /// The next token when it lies wholly in the bytes already buffered,
+    /// without awaiting. `None` leaves the rest to [`Self::next`].
+    pub(super) fn buffered(&mut self) -> Option<Token> {
+        match BufferedToken::lex(self.source.buffer(), self.limit) {
+            BufferedToken::Complete { token, consumed } => {
+                self.source.consume(consumed);
+                Some(token)
+            }
+            BufferedToken::Deferred { skipped } => {
+                self.source.consume(skipped);
+                None
+            }
+        }
+    }
+
     pub(super) async fn next(&mut self) -> Result<Option<Token>, ReadError> {
+        if let Some(token) = self.buffered() {
+            return Ok(Some(token));
+        }
         let chunk = self.source.fill_buf().await.map_err(ReadError::Io)?;
         match BufferedToken::lex(chunk, self.limit) {
             BufferedToken::Complete { token, consumed } => {
