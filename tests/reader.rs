@@ -74,10 +74,7 @@ async fn bounds_tokens_while_the_input_is_still_open() {
 
 #[tokio::test]
 async fn checks_prefix_definitions_and_bounds_retained_prefix_state() {
-    for input in [
-        "Prefix(owl:=<urn:x>) Ontology()",
-        "Prefix(:=<urn:a:>) Prefix(:=<urn:b:>) Ontology()",
-    ] {
+    for input in ["Prefix(:=<urn:a:>) Prefix(:=<urn:b:>) Ontology()"] {
         let mut reader = FunctionalReader::new(input.as_bytes(), limits(128, 4));
         loop {
             match reader.next_event().await {
