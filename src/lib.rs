@@ -336,7 +336,9 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
                         let token = self.required("subproperty expression").await?;
                         let sub = if matches!(&token, Token::Word(keyword) if keyword == "ObjectPropertyChain")
                         {
-                            SubObjectPropertyExpression::Chain(Box::pin(self.property_chain()).await?)
+                            SubObjectPropertyExpression::Chain(
+                                Box::pin(self.property_chain()).await?,
+                            )
                         } else {
                             SubObjectPropertyExpression::Property(
                                 self.expand_property_expression(token).await?,
@@ -408,12 +410,14 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
                                 property,
                                 self.class_expression().await?,
                             ),
-                            "DataPropertyRange" => {
-                                Axiom::data_property_range(property, Box::pin(self.data_range()).await?)
-                            }
-                            "DatatypeDefinition" => {
-                                Axiom::datatype_definition(property, Box::pin(self.data_range()).await?)
-                            }
+                            "DataPropertyRange" => Axiom::data_property_range(
+                                property,
+                                Box::pin(self.data_range()).await?,
+                            ),
+                            "DatatypeDefinition" => Axiom::datatype_definition(
+                                property,
+                                Box::pin(self.data_range()).await?,
+                            ),
                             "SubDataPropertyOf" => {
                                 Axiom::sub_data_property_of(property, self.required_iri().await?)
                             }

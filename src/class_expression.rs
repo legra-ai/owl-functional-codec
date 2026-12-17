@@ -42,7 +42,8 @@ impl ClassFrame {
     /// union, rather than the default four.
     fn push(&mut self, operand: ClassExpression) {
         if self.operands.capacity() == 0 {
-            self.operands.reserve_exact(if self.is_n_ary() { 2 } else { 1 });
+            self.operands
+                .reserve_exact(if self.is_n_ary() { 2 } else { 1 });
         }
         self.operands.push(operand);
     }
