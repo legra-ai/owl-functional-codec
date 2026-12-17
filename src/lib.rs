@@ -1,6 +1,7 @@
 //! Asynchronous reader and writer for a subset of OWL 2 Functional-Style Syntax.
 
 mod annotation;
+mod buffered_token;
 mod class_expression;
 mod lexer;
 mod namespace_cache;

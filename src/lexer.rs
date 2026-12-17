@@ -1,6 +1,6 @@
 use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 
-use crate::{ReadError, word::Word};
+use crate::{ReadError, buffered_token::BufferedToken, word::Word};
 
 #[derive(PartialEq, Eq)]
 pub(super) enum Token {
@@ -16,7 +16,7 @@ pub(super) enum Token {
 
 /// Byte classes the lexer scans for, one table lookup per byte.
 #[derive(Clone, Copy)]
-enum Stop {
+pub(crate) enum Stop {
     /// End of a bare word (whitespace or a delimiter).
     Word,
     /// End of a full IRI.
@@ -30,7 +30,7 @@ enum Stop {
 }
 
 impl Stop {
-    fn stops(self, byte: u8) -> bool {
+    pub(crate) fn stops(self, byte: u8) -> bool {
         match self {
             Self::Word => matches!(
                 byte,
@@ -139,6 +139,14 @@ impl<R: AsyncRead + Unpin> Lexer<R> {
     }
 
     pub(super) async fn next(&mut self) -> Result<Option<Token>, ReadError> {
+        let chunk = self.source.fill_buf().await.map_err(ReadError::Io)?;
+        match BufferedToken::lex(chunk, self.limit) {
+            BufferedToken::Complete { token, consumed } => {
+                self.source.consume(consumed);
+                return Ok(Some(token));
+            }
+            BufferedToken::Deferred { skipped } => self.source.consume(skipped),
+        }
         loop {
             let Some(byte) = self.skip_whitespace().await? else {
                 return Ok(None);
