@@ -15,7 +15,9 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
                 self.lookahead = Some(token);
                 return Ok(AxiomAnnotations::new(annotations));
             }
-            annotations.push(self.annotation(&mut nodes).await?);
+            // Boxed: annotations are uncommon, and inlining their future would
+            // enlarge every axiom's.
+            annotations.push(Box::pin(self.annotation(&mut nodes)).await?);
         }
     }
 

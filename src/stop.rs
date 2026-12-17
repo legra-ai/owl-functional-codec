@@ -31,7 +31,18 @@ impl Stop {
             let mut bits = 0;
             if matches!(
                 b,
-                b' ' | b'\t' | b'\r' | b'\n' | b'#' | b'(' | b')' | b'=' | b'<' | b'>' | b'@' | b'^' | b'"'
+                b' ' | b'\t'
+                    | b'\r'
+                    | b'\n'
+                    | b'#'
+                    | b'('
+                    | b')'
+                    | b'='
+                    | b'<'
+                    | b'>'
+                    | b'@'
+                    | b'^'
+                    | b'"'
             ) {
                 bits |= Self::Word.bit();
             }

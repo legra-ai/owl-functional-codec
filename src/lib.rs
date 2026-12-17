@@ -306,7 +306,7 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
                     if self.stage == Stage::Axioms {
                         return Err(ReadError::Syntax("ontology annotations before axioms"));
                     }
-                    let annotation = self.annotation(&mut 0).await?;
+                    let annotation = Box::pin(self.annotation(&mut 0)).await?;
                     self.stage = Stage::Annotations;
                     return Ok(Event::OntologyAnnotation(Box::new(annotation)));
                 }
@@ -336,7 +336,7 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
                         let token = self.required("subproperty expression").await?;
                         let sub = if matches!(&token, Token::Word(keyword) if keyword == "ObjectPropertyChain")
                         {
-                            SubObjectPropertyExpression::Chain(self.property_chain().await?)
+                            SubObjectPropertyExpression::Chain(Box::pin(self.property_chain()).await?)
                         } else {
                             SubObjectPropertyExpression::Property(
                                 self.expand_property_expression(token).await?,
@@ -409,10 +409,10 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
                                 self.class_expression().await?,
                             ),
                             "DataPropertyRange" => {
-                                Axiom::data_property_range(property, self.data_range().await?)
+                                Axiom::data_property_range(property, Box::pin(self.data_range()).await?)
                             }
                             "DatatypeDefinition" => {
-                                Axiom::datatype_definition(property, self.data_range().await?)
+                                Axiom::datatype_definition(property, Box::pin(self.data_range()).await?)
                             }
                             "SubDataPropertyOf" => {
                                 Axiom::sub_data_property_of(property, self.required_iri().await?)
@@ -494,7 +494,7 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
                         };
                         Event::Axiom(Box::new(axiom))
                     }
-                    "HasKey" => Event::Axiom(Box::new(self.has_key().await?)),
+                    "HasKey" => Event::Axiom(Box::new(Box::pin(self.has_key()).await?)),
                     "AnnotationAssertion" => {
                         Event::Axiom(Box::new(self.annotation_assertion().await?))
                     }
@@ -544,12 +544,16 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
                 if !closing_consumed {
                     self.expect(Token::Close, "closing parenthesis").await?;
                 }
-                if let Event::Axiom(axiom) = event {
-                    self.stage = Stage::Axioms;
-                    Ok(Event::Axiom(Box::new(axiom.with_annotations(annotations))))
-                } else {
-                    Ok(event)
+                let Event::Axiom(axiom) = event else {
+                    return Ok(event);
+                };
+                self.stage = Stage::Axioms;
+                // Most axioms carry no annotations: keep their box rather
+                // than move the axiom out and into a new one.
+                if annotations.is_empty() {
+                    return Ok(Event::Axiom(axiom));
                 }
+                Ok(Event::Axiom(Box::new(axiom.with_annotations(annotations))))
             }
             _ => Err(ReadError::Syntax(
                 "import, ontology annotation, axiom, or closing parenthesis",
@@ -900,17 +904,25 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
     }
 
     async fn required(&mut self, expected: &'static str) -> Result<Token, ReadError> {
-        if let Some(token) = self.lookahead.take() {
-            return Ok(token);
-        }
-        if let Some(token) = self.lexer.buffered() {
+        if let Some(token) = self.ready_token() {
             return Ok(token);
         }
         self.lexer.next().await?.ok_or(ReadError::Syntax(expected))
     }
 
+    /// The lookahead token or a token already buffered, without awaiting.
+    /// Hot callers try this before awaiting [`Self::required`], so the
+    /// common case builds no future.
+    fn ready_token(&mut self) -> Option<Token> {
+        self.lookahead.take().or_else(|| self.lexer.buffered())
+    }
+
     async fn expect(&mut self, token: Token, expected: &'static str) -> Result<(), ReadError> {
-        if self.required(expected).await? == token {
+        let actual = match self.ready_token() {
+            Some(actual) => actual,
+            None => self.required(expected).await?,
+        };
+        if actual == token {
             Ok(())
         } else {
             Err(ReadError::Syntax(expected))

@@ -195,14 +195,21 @@ impl<R: AsyncRead + Unpin> Lexer<R> {
         let mut escapes = 0;
         loop {
             let budget = self.limit - escapes;
-            match self.scan(&mut bytes, Stop::Quoted, budget).await?.ok_or(ReadError::Syntax("closing quote"))? {
+            match self
+                .scan(&mut bytes, Stop::Quoted, budget)
+                .await?
+                .ok_or(ReadError::Syntax("closing quote"))?
+            {
                 b'"' => {
                     self.advance();
                     break;
                 }
                 _ => {
                     self.advance();
-                    let escaped = self.peek().await?.ok_or(ReadError::Syntax("string escape"))?;
+                    let escaped = self
+                        .peek()
+                        .await?
+                        .ok_or(ReadError::Syntax("string escape"))?;
                     if !matches!(escaped, b'\\' | b'"') {
                         return Err(ReadError::Syntax("string escape"));
                     }

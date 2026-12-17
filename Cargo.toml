@@ -13,7 +13,7 @@ include = ["/src", "/tests", "/Cargo.toml", "/Cargo.lock", "/README.md", "/LICEN
 
 [dependencies]
 iri-namespace = "0.2.25"
-iri-rfc3987 = "0.3.21"
+iri-rfc3987 = "0.3.23"
 owl-structural-model = "2.3.28"
 rdf-structural-model = "0.7.32"
 tokio = { version = "1", features = ["io-util"] }

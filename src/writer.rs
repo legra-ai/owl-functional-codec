@@ -242,9 +242,7 @@ impl OperandLimits {
         let (actual, limit) = match axiom {
             Axiom::EquivalentClasses { classes, .. }
             | Axiom::DisjointClasses { classes, .. }
-            | Axiom::DisjointUnion { classes, .. } => {
-                (classes.as_slice().len(), self.class)
-            }
+            | Axiom::DisjointUnion { classes, .. } => (classes.as_slice().len(), self.class),
             Axiom::SubObjectPropertyOf {
                 sub_property: SubObjectPropertyExpression::Chain(chain),
                 ..

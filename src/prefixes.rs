@@ -29,9 +29,19 @@ pub(crate) enum PrefixRejection {
     Limit,
 }
 
+/// A bound prefix and its namespace as an absolute IRI, which expansion
+/// extends without parsing it again.
+struct Binding {
+    label: PrefixLabel<String>,
+    namespace: Iri<String>,
+}
+
 /// A bounded prefix table for one document.
 pub(crate) struct PrefixTable {
     map: PrefixMap,
+    /// The same bindings as `map`, for expansion. Bounded: the standard
+    /// prefixes plus at most `limit` declarations.
+    bindings: Vec<Binding>,
     declared: usize,
     limit: usize,
 }
@@ -46,10 +56,7 @@ impl PrefixTable {
         for (label, namespace) in STANDARD {
             let label = PrefixLabel::try_new(label.to_owned()).expect("standard prefix label");
             let namespace = Iri::parse_owned(namespace.to_owned()).expect("standard namespace");
-            table
-                .map
-                .declare(label, namespace)
-                .expect("standard prefixes are distinct");
+            table.insert(label, namespace);
         }
         table
     }
@@ -58,6 +65,7 @@ impl PrefixTable {
     pub(crate) fn empty(limit: usize) -> Self {
         Self {
             map: PrefixMap::new(RedeclarationPolicy::Reject),
+            bindings: Vec::new(),
             declared: 0,
             limit,
         }
@@ -80,23 +88,36 @@ impl PrefixTable {
 
     /// Bind a label returned by [`Self::admit`].
     pub(crate) fn bind(&mut self, label: PrefixLabel<String>, namespace: Iri<String>) {
+        self.insert(label, namespace);
+        self.declared += 1;
+    }
+
+    fn insert(&mut self, label: PrefixLabel<String>, namespace: Iri<String>) {
+        self.bindings.push(Binding {
+            label: label.clone(),
+            namespace: namespace.clone(),
+        });
         self.map
             .declare(label, namespace)
-            .expect("admitted label is unbound");
-        self.declared += 1;
+            .expect("an admitted or standard label is unbound");
     }
 
     /// Expand an abbreviated IRI, bounding the expansion by `token_bytes`.
     ///
-    /// The prefix is looked up once and the local name validated once: every
-    /// bound label was admitted as a `PN_PREFIX`, so a bound prefix is not
-    /// checked again.
+    /// The prefix is found among the few bindings without hashing, the local
+    /// name is validated once, and only the namespace's last component is
+    /// read again with it: every bound label was admitted as a `PN_PREFIX`,
+    /// and every namespace was parsed when it was bound.
     pub(crate) fn expand(&self, name: &str, token_bytes: usize) -> Result<Iri<String>, ReadError> {
         let invalid = ReadError::Syntax("SPARQL 1.0 abbreviated IRI");
         let (prefix, local) = name
             .split_once(':')
             .ok_or(ReadError::Syntax("abbreviated IRI"))?;
-        let Some(binding) = self.map.get(prefix) else {
+        let Some(binding) = self
+            .bindings
+            .iter()
+            .find(|binding| binding.label.as_str() == prefix)
+        else {
             let valid_prefix =
                 PrefixLabel::try_new(prefix).is_ok_and(|label| SYNTAX.accepts_prefix(&label));
             return Err(if valid_prefix && Self::valid_local(local) {
@@ -105,7 +126,7 @@ impl PrefixTable {
                 invalid
             });
         };
-        let namespace = binding.namespace().as_str().len();
+        let namespace = binding.namespace.as_str().len();
         if namespace > token_bytes || local.len() > token_bytes - namespace {
             return Err(if Self::valid_local(local) {
                 ReadError::TokenLimit { limit: token_bytes }
@@ -116,13 +137,11 @@ impl PrefixTable {
         let suffix = SYNTAX
             .local_grammar()
             .and_then(|grammar| grammar.unescape(local).ok())
-            .filter(|_| binding.is_usable_in(SYNTAX))
             .ok_or(invalid)?;
-        let namespace = binding.namespace().as_str();
-        let mut text = String::with_capacity(namespace.len() + suffix.as_str().len());
-        text.push_str(namespace);
-        text.push_str(suffix.as_str());
-        Iri::parse_owned(text).map_err(|_| ReadError::Syntax("absolute RFC 3987 IRI"))
+        binding
+            .namespace
+            .with_suffix(suffix.as_str())
+            .map_err(|_| ReadError::Syntax("absolute RFC 3987 IRI"))
     }
 
     /// Abbreviate `iri` with the longest declared namespace: a prefixed name

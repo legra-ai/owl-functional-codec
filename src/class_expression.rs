@@ -118,13 +118,17 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
                 if is_iri_token(&token) {
                     ClassExpression::named(self.expand(token)?)
                 } else {
-                        match self.class_head(token, &mut nodes, frames.len() + 1).await? {
+                    match self.class_head(token, &mut nodes, frames.len() + 1).await? {
                         ClassHead::Complete(expression) => expression,
                         ClassHead::Frame(frame) => {
                             frames.push(frame);
-                            token = self
-                                .required("class operand or closing parenthesis")
-                                .await?;
+                            token = match self.ready_token() {
+                                Some(token) => token,
+                                None => {
+                                    self.required("class operand or closing parenthesis")
+                                        .await?
+                                }
+                            };
                             continue;
                         }
                     }
@@ -135,9 +139,13 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
                 return Ok(expression);
             };
             frame.operands.push(expression);
-            token = self
-                .required("class operand or closing parenthesis")
-                .await?;
+            token = match self.ready_token() {
+                Some(token) => token,
+                None => {
+                    self.required("class operand or closing parenthesis")
+                        .await?
+                }
+            };
         }
     }
 
@@ -166,8 +174,9 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
                 | "DataMinCardinality"
                 | "DataMaxCardinality"
                 | "DataExactCardinality" => {
-                    return self
-                        .data_constructor(word, nodes, depth)
+                    // Boxed: data restrictions nest data ranges, and inlining
+                    // that future would enlarge every class expression's.
+                    return Box::pin(self.data_constructor(word, nodes, depth))
                         .await
                         .map(ClassHead::Complete);
                 }
@@ -342,7 +351,8 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
         let Token::Word(value) = self.required("nonnegative cardinality").await? else {
             return Err(ReadError::Syntax("nonnegative cardinality"));
         };
-        Cardinality::try_new(value.into_string()).map_err(|_| ReadError::Syntax("nonnegative cardinality"))
+        Cardinality::try_new(value.into_string())
+            .map_err(|_| ReadError::Syntax("nonnegative cardinality"))
     }
 }
 

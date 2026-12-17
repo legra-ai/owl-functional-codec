@@ -25,10 +25,7 @@ impl Word {
             Ok(len) if bytes.len() <= INLINE => {
                 let mut inline = [0; INLINE];
                 inline[..bytes.len()].copy_from_slice(bytes);
-                Self::Inline {
-                    len,
-                    bytes: inline,
-                }
+                Self::Inline { len, bytes: inline }
             }
             _ => Self::Heap(String::from_utf8(bytes.to_vec()).ok()?),
         })
