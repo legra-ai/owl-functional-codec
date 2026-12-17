@@ -20,6 +20,18 @@ pub(super) enum Token {
 pub(super) type UnbufferedToken<'a> =
     Pin<Box<dyn Future<Output = Result<Option<Token>, ReadError>> + 'a>>;
 
+impl Token {
+    /// The byte of a one-byte punctuation token.
+    pub(super) fn punctuation(&self) -> Option<u8> {
+        match self {
+            Self::Open => Some(b'('),
+            Self::Close => Some(b')'),
+            Self::Equals => Some(b'='),
+            _ => None,
+        }
+    }
+}
+
 pub(super) struct Lexer<R> {
     source: BufReader<R>,
     limit: usize,
@@ -116,6 +128,18 @@ impl<R: AsyncRead + Unpin> Lexer<R> {
                 None
             }
         }
+    }
+
+    /// Consume the one-byte token `byte` when it is the next token in the
+    /// bytes already buffered, without building a [`Token`]. Leading
+    /// whitespace is skipped either way; any other byte is left for
+    /// [`Self::buffered`] or [`Self::next`].
+    pub(super) fn take_buffered(&mut self, byte: u8) -> bool {
+        let buffer = self.source.buffer();
+        let skipped = BufferedToken::leading_space(buffer);
+        let found = buffer.get(skipped) == Some(&byte);
+        self.source.consume(skipped + usize::from(found));
+        found
     }
 
     /// [`Self::next`] behind a box, for callers that have already tried

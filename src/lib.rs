@@ -923,6 +923,12 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
     }
 
     async fn expect(&mut self, token: Token, expected: &'static str) -> Result<(), ReadError> {
+        if self.lookahead.is_none()
+            && let Some(byte) = token.punctuation()
+            && self.lexer.take_buffered(byte)
+        {
+            return Ok(());
+        }
         let actual = match self.ready_token() {
             Some(actual) => actual,
             None => self.required(expected).await?,
