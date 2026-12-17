@@ -11,6 +11,7 @@ use tokio::io::{AsyncWrite, AsyncWriteExt};
 use crate::{
     ANNOTATION_DEPTH, ANNOTATION_NODES, AXIOM_OPERANDS, EXPRESSION_DEPTH, EXPRESSION_NODES, Event,
     KEY_OPERANDS, Stage,
+    namespace_cache::NamespaceCache,
     prefixes::{PrefixRejection, PrefixTable},
 };
 
@@ -92,6 +93,9 @@ pub struct FunctionalWriter<W> {
     property_chain_limit: usize,
     stage: Stage,
     prefixes: PrefixTable,
+    namespaces: NamespaceCache,
+    /// One event's encoding, reused so each event does not regrow a buffer.
+    buffer: Vec<u8>,
     blank_scope: Option<Iri<String>>,
     stopped: bool,
 }
@@ -105,6 +109,8 @@ impl<W: AsyncWrite + Unpin> FunctionalWriter<W> {
             property_chain_limit: AXIOM_OPERANDS,
             stage: Stage::Prefixes,
             prefixes: PrefixTable::empty(limits.prefixes),
+            namespaces: NamespaceCache::default(),
+            buffer: Vec::new(),
             blank_scope: None,
             stopped: false,
         }
@@ -131,12 +137,19 @@ impl<W: AsyncWrite + Unpin> FunctionalWriter<W> {
         if self.stopped {
             return Err(WriteError::Stopped);
         }
+        let operand_limits = OperandLimits {
+            class: self.class_operand_limit,
+            property_chain: self.property_chain_limit,
+        };
+        let mut bytes = std::mem::take(&mut self.buffer);
+        bytes.clear();
         let mut output = Encoder {
-            bytes: Vec::new(),
+            bytes,
             limit: self.limits.event_bytes.get(),
             reserved: 0,
             blank_scope: self.blank_scope.clone(),
             prefixes: &self.prefixes,
+            namespaces: &mut self.namespaces,
         };
         let mut declared = None;
         let next = match (&self.stage, event) {
@@ -182,7 +195,7 @@ impl<W: AsyncWrite + Unpin> FunctionalWriter<W> {
                 Stage::Annotations
             }
             (Stage::Imports | Stage::Annotations | Stage::Axioms, Event::Axiom(axiom)) => {
-                self.check_axiom_operands(axiom)?;
+                operand_limits.check(axiom)?;
                 output.axiom(axiom)?;
                 Stage::Axioms
             }
@@ -201,25 +214,41 @@ impl<W: AsyncWrite + Unpin> FunctionalWriter<W> {
             self.sink.flush().await.map_err(WriteError::Io)?;
         }
         self.blank_scope = output.blank_scope;
+        self.buffer = output.bytes;
         if let Some((label, namespace)) = declared {
             self.prefixes.bind(label, namespace);
+            self.namespaces.clear();
         }
         self.stage = next;
         self.stopped = false;
         Ok(())
     }
 
-    fn check_axiom_operands(&self, axiom: &Axiom) -> Result<(), WriteError> {
+    /// Recover the sink. This does not complete or flush the document.
+    pub fn into_inner(self) -> W {
+        self.sink
+    }
+}
+
+/// The writer's n-ary operand limits, checked before an axiom is encoded.
+#[derive(Clone, Copy)]
+struct OperandLimits {
+    class: usize,
+    property_chain: usize,
+}
+
+impl OperandLimits {
+    fn check(&self, axiom: &Axiom) -> Result<(), WriteError> {
         let (actual, limit) = match axiom {
             Axiom::EquivalentClasses { classes, .. }
             | Axiom::DisjointClasses { classes, .. }
             | Axiom::DisjointUnion { classes, .. } => {
-                (classes.as_slice().len(), self.class_operand_limit)
+                (classes.as_slice().len(), self.class)
             }
             Axiom::SubObjectPropertyOf {
                 sub_property: SubObjectPropertyExpression::Chain(chain),
                 ..
-            } => (chain.as_slice().len(), self.property_chain_limit),
+            } => (chain.as_slice().len(), self.property_chain),
             Axiom::EquivalentObjectProperties { properties, .. }
             | Axiom::DisjointObjectProperties { properties, .. } => {
                 (properties.as_slice().len(), AXIOM_OPERANDS)
@@ -242,11 +271,6 @@ impl<W: AsyncWrite + Unpin> FunctionalWriter<W> {
         }
         Ok(())
     }
-
-    /// Recover the sink. This does not complete or flush the document.
-    pub fn into_inner(self) -> W {
-        self.sink
-    }
 }
 
 struct Encoder<'a> {
@@ -255,6 +279,7 @@ struct Encoder<'a> {
     reserved: usize,
     blank_scope: Option<Iri<String>>,
     prefixes: &'a PrefixTable,
+    namespaces: &'a mut NamespaceCache,
 }
 
 impl Encoder<'_> {
@@ -267,7 +292,21 @@ impl Encoder<'_> {
     }
 
     fn iri(&mut self, iri: &Iri<String>) -> Result<(), WriteError> {
-        let term = self.prefixes.term(iri);
+        let iri = iri.as_str();
+        if let Some(namespace) = self.namespaces.hit(iri) {
+            let name = self.namespaces.name(iri, namespace);
+            let room = self.limit - self.reserved - self.bytes.len();
+            if name.prefix.len() + 1 + name.local.len() > room {
+                return Err(WriteError::EventLimit { limit: self.limit });
+            }
+            self.bytes.extend_from_slice(name.prefix.as_bytes());
+            self.bytes.push(b':');
+            self.bytes.extend_from_slice(name.local.as_bytes());
+            return Ok(());
+        }
+        let abbreviation = self.prefixes.abbreviate(iri);
+        self.namespaces.learn(self.prefixes, iri, &abbreviation);
+        let term = abbreviation.render(PrefixTable::SYNTAX);
         self.append(&term)
     }
 
@@ -316,12 +355,13 @@ impl Encoder<'_> {
                 .position(|byte| *byte == b'(')
                 .expect("encoded axiom has an opening parenthesis")
             + 1;
-        let mut annotations = Self {
+        let mut annotations = Encoder {
             bytes: Vec::new(),
             limit: self.limit,
             reserved: self.bytes.len(),
             blank_scope: self.blank_scope.take(),
             prefixes: self.prefixes,
+            namespaces: &mut *self.namespaces,
         };
         let mut nodes = 0;
         for annotation in axiom.annotations().as_slice() {

@@ -3,6 +3,7 @@
 mod annotation;
 mod class_expression;
 mod lexer;
+mod namespace_cache;
 mod prefixes;
 mod writer;
 
