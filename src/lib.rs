@@ -5,6 +5,7 @@ mod class_expression;
 mod lexer;
 mod namespace_cache;
 mod prefixes;
+mod word;
 mod writer;
 
 pub use writer::{FunctionalWriter, WriteError, WriteLimits};
@@ -212,6 +213,8 @@ pub struct FunctionalReader<R> {
     property_chain_limit: usize,
     prefixes: PrefixTable,
     lookahead: Option<Token>,
+    /// Open class constructors, reused across class expressions.
+    class_frames: Vec<class_expression::ClassFrame>,
     blank_scope: Option<Iri<String>>,
     stage: Stage,
     stopped: bool,
@@ -228,6 +231,7 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
             property_chain_limit: AXIOM_OPERANDS,
             prefixes: PrefixTable::with_standard(limits.prefixes),
             lookahead: None,
+            class_frames: Vec::new(),
             blank_scope: None,
             stage: Stage::Prefixes,
             stopped: false,
@@ -531,7 +535,7 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
                     }
                     _ => {
                         let build = property_characteristic(&keyword)
-                            .ok_or(ReadError::Unsupported(keyword))?;
+                            .ok_or_else(|| ReadError::Unsupported(keyword.into_string()))?;
                         Event::Axiom(Box::new(build(self.object_property_expression().await?)))
                     }
                 };

@@ -23,7 +23,8 @@ enum ClassForm {
     },
 }
 
-struct ClassFrame {
+/// An open class constructor awaiting its operands.
+pub(super) struct ClassFrame {
     form: ClassForm,
     operands: Vec<ClassExpression>,
 }
@@ -94,7 +95,8 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
         &mut self,
         mut token: Token,
     ) -> Result<ClassExpression, ReadError> {
-        let mut frames: Vec<ClassFrame> = Vec::new();
+        let mut frames = std::mem::take(&mut self.class_frames);
+        frames.clear();
         let mut nodes = 0;
         loop {
             let expression = if token == Token::Close {
@@ -113,18 +115,23 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
                     });
                 }
                 reserve_class_node(&mut nodes)?;
-                match self.class_head(token, &mut nodes, frames.len() + 1).await? {
-                    ClassHead::Complete(expression) => expression,
-                    ClassHead::Frame(frame) => {
-                        frames.push(frame);
-                        token = self
-                            .required("class operand or closing parenthesis")
-                            .await?;
-                        continue;
+                if is_iri_token(&token) {
+                    ClassExpression::named(self.expand(token)?)
+                } else {
+                        match self.class_head(token, &mut nodes, frames.len() + 1).await? {
+                        ClassHead::Complete(expression) => expression,
+                        ClassHead::Frame(frame) => {
+                            frames.push(frame);
+                            token = self
+                                .required("class operand or closing parenthesis")
+                                .await?;
+                            continue;
+                        }
                     }
                 }
             };
             let Some(frame) = frames.last_mut() else {
+                self.class_frames = frames;
                 return Ok(expression);
             };
             frame.operands.push(expression);
@@ -164,7 +171,7 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
                         .await
                         .map(ClassHead::Complete);
                 }
-                _ if !word.contains(':') => return Err(ReadError::Unsupported(word.clone())),
+                _ if !word.contains(':') => return Err(ReadError::Unsupported(word.to_string())),
                 _ => {
                     return self
                         .expand(token)
@@ -335,7 +342,7 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
         let Token::Word(value) = self.required("nonnegative cardinality").await? else {
             return Err(ReadError::Syntax("nonnegative cardinality"));
         };
-        Cardinality::try_new(value).map_err(|_| ReadError::Syntax("nonnegative cardinality"))
+        Cardinality::try_new(value.into_string()).map_err(|_| ReadError::Syntax("nonnegative cardinality"))
     }
 }
 

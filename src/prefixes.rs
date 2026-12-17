@@ -1,7 +1,7 @@
 //! The document prefix table, backed by [`iri_namespace::PrefixMap`].
 
 use iri_namespace::{
-    Abbreviation, ExpansionError, LocalGrammar, NameSyntax, PrefixLabel, PrefixMap, RedeclarationPolicy,
+    Abbreviation, LocalGrammar, NameSyntax, PrefixLabel, PrefixMap, RedeclarationPolicy,
 };
 use iri_rfc3987::Iri;
 
@@ -88,9 +88,9 @@ impl PrefixTable {
 
     /// Expand an abbreviated IRI, bounding the expansion by `token_bytes`.
     ///
-    /// Only a bound prefix is looked up: every bound label was admitted as a
-    /// `PN_PREFIX`, and [`PrefixMap::expand`] validates the local name, so
-    /// neither is checked twice on the hot path.
+    /// The prefix is looked up once and the local name validated once: every
+    /// bound label was admitted as a `PN_PREFIX`, so a bound prefix is not
+    /// checked again.
     pub(crate) fn expand(&self, name: &str, token_bytes: usize) -> Result<Iri<String>, ReadError> {
         let invalid = ReadError::Syntax("SPARQL 1.0 abbreviated IRI");
         let (prefix, local) = name
@@ -113,13 +113,16 @@ impl PrefixTable {
                 invalid
             });
         }
-        self.map
-            .expand(prefix, local, SYNTAX)
-            .map_err(|error| match error {
-                ExpansionError::UnknownPrefix { prefix } => ReadError::UnknownPrefix(prefix),
-                ExpansionError::InvalidIri { .. } => ReadError::Syntax("absolute RFC 3987 IRI"),
-                _ => invalid,
-            })
+        let suffix = SYNTAX
+            .local_grammar()
+            .and_then(|grammar| grammar.unescape(local).ok())
+            .filter(|_| binding.is_usable_in(SYNTAX))
+            .ok_or(invalid)?;
+        let namespace = binding.namespace().as_str();
+        let mut text = String::with_capacity(namespace.len() + suffix.as_str().len());
+        text.push_str(namespace);
+        text.push_str(suffix.as_str());
+        Iri::parse_owned(text).map_err(|_| ReadError::Syntax("absolute RFC 3987 IRI"))
     }
 
     /// Abbreviate `iri` with the longest declared namespace: a prefixed name

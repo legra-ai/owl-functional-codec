@@ -1,6 +1,6 @@
 use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 
-use crate::ReadError;
+use crate::{ReadError, word::Word};
 
 #[derive(PartialEq, Eq)]
 pub(super) enum Token {
@@ -8,7 +8,7 @@ pub(super) enum Token {
     Close,
     Equals,
     FullIri(String),
-    Word(String),
+    Word(Word),
     Quoted(String),
     Datatype,
     Language(String),
@@ -58,6 +58,8 @@ impl Stop {
 pub(super) struct Lexer<R> {
     source: BufReader<R>,
     limit: usize,
+    /// Reused for bare words, which mostly become inline [`Word`]s.
+    scratch: Vec<u8>,
 }
 
 impl<R: AsyncRead + Unpin> Lexer<R> {
@@ -65,6 +67,7 @@ impl<R: AsyncRead + Unpin> Lexer<R> {
         Self {
             source: BufReader::with_capacity(buffer, source),
             limit,
+            scratch: Vec::new(),
         }
     }
 
@@ -187,10 +190,13 @@ impl<R: AsyncRead + Unpin> Lexer<R> {
                 }
                 b'>' => return Err(ReadError::Syntax("Functional-Style token")),
                 _ => {
-                    let mut word = Vec::new();
-                    self.scan(&mut word, Stop::Word, self.limit).await?;
-                    let word =
-                        String::from_utf8(word).map_err(|_| ReadError::Syntax("UTF-8 name"))?;
+                    let mut bytes = std::mem::take(&mut self.scratch);
+                    bytes.clear();
+                    let scanned = self.scan(&mut bytes, Stop::Word, self.limit).await;
+                    let word = Word::from_utf8(&bytes);
+                    self.scratch = bytes;
+                    scanned?;
+                    let word = word.ok_or(ReadError::Syntax("UTF-8 name"))?;
                     return Ok(Some(Token::Word(word)));
                 }
             }
