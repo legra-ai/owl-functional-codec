@@ -9,11 +9,11 @@
 //! errors exactly as before.
 
 use iri_rfc3987::Iri;
-use owl_structural_model::{ClassExpression, ObjectPropertyExpression};
+use owl_structural_model::{Axiom, ClassExpression, ObjectPropertyExpression};
 use tokio::io::AsyncRead;
 
 use crate::{
-    BooleanOperator, EXPRESSION_DEPTH, EXPRESSION_NODES, FunctionalReader,
+    BooleanOperator, EXPRESSION_DEPTH, EXPRESSION_NODES, Event, FunctionalReader, Stage,
     buffered_token::BufferedToken, class_frame::ClassFrame, is_iri_token, lexer::Token,
     prefixes::PrefixTable,
 };
@@ -45,11 +45,58 @@ impl<'a> ClassCursor<'a> {
 
     /// Parse one class expression from the start of the chunk. Returns it
     /// and the bytes it spans, or `None` to leave the chunk to the
-    /// awaiting parser. `frames` is scratch space, cleared first.
+    /// awaiting parser. `frames` is scratch space.
     pub(crate) fn class_expression(
         mut self,
         frames: &mut Vec<ClassFrame>,
     ) -> Option<(ClassExpression, usize)> {
+        let expression = self.expression(frames)?;
+        Some((expression, self.at))
+    }
+
+    /// Parse one unannotated `SubClassOf`, `EquivalentClasses` or
+    /// `DisjointClasses` axiom, keyword included, from the start of the
+    /// chunk, with at most `operand_limit` list operands. Returns it and
+    /// the bytes it spans, or `None` as [`Self::class_expression`] does.
+    pub(crate) fn class_axiom(
+        mut self,
+        frames: &mut Vec<ClassFrame>,
+        operand_limit: usize,
+    ) -> Option<(Axiom, usize)> {
+        let Token::Word(keyword) = self.token()? else {
+            return None;
+        };
+        let axiom = match keyword.as_str() {
+            "SubClassOf" => {
+                self.punctuation(b'(')?;
+                let sub = self.expression(frames)?;
+                let sup = self.expression(frames)?;
+                Axiom::sub_class_of(sub, sup)
+            }
+            "EquivalentClasses" | "DisjointClasses" => {
+                self.punctuation(b'(')?;
+                let mut classes = Vec::new();
+                while !self.closes() {
+                    if classes.len() == operand_limit {
+                        return None;
+                    }
+                    classes.push(self.expression(frames)?);
+                }
+                return if keyword == "EquivalentClasses" {
+                    Axiom::equivalent_classes(classes)
+                } else {
+                    Axiom::disjoint_classes(classes)
+                }
+                .ok()
+                .map(|axiom| (axiom, self.at));
+            }
+            _ => return None,
+        };
+        self.punctuation(b')')?;
+        Some((axiom, self.at))
+    }
+
+    fn expression(&mut self, frames: &mut Vec<ClassFrame>) -> Option<ClassExpression> {
         frames.clear();
         let mut nodes = 0;
         loop {
@@ -74,7 +121,7 @@ impl<'a> ClassCursor<'a> {
             };
             match frames.last_mut() {
                 Some(frame) => frame.push(expression),
-                None => return Some((expression, self.at)),
+                None => return Some(expression),
             }
         }
     }
@@ -123,6 +170,11 @@ impl<'a> ClassCursor<'a> {
         }
     }
 
+    /// Step over a closing parenthesis when it comes next.
+    fn closes(&mut self) -> bool {
+        self.punctuation(b')').is_some()
+    }
+
     /// Step over the one-byte token `byte` when it comes next.
     fn punctuation(&mut self, byte: u8) -> Option<()> {
         let rest = &self.chunk[self.at..];
@@ -149,5 +201,30 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
         let (expression, consumed) = parsed?;
         self.lexer.consume(consumed);
         Some(expression)
+    }
+
+    /// The next event when it is a class axiom [`ClassCursor::class_axiom`]
+    /// accepts, lying wholly in the buffered bytes; `None` consumes nothing.
+    /// Hot axioms thus skip building the event parser's future.
+    pub(crate) fn buffered_class_axiom(&mut self) -> Option<Event> {
+        let in_body = matches!(
+            self.stage,
+            Stage::Imports | Stage::Annotations | Stage::Axioms
+        );
+        if !in_body || self.lookahead.is_some() {
+            return None;
+        }
+        let mut frames = std::mem::take(&mut self.class_frames);
+        let cursor = ClassCursor::new(
+            self.lexer.buffer(),
+            &self.prefixes,
+            self.limits.token_bytes.get(),
+        );
+        let parsed = cursor.class_axiom(&mut frames, self.class_operand_limit);
+        self.class_frames = frames;
+        let (axiom, consumed) = parsed?;
+        self.lexer.consume(consumed);
+        self.stage = Stage::Axioms;
+        Some(Event::Axiom(Box::new(axiom)))
     }
 }

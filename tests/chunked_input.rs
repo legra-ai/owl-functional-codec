@@ -30,6 +30,9 @@ const CLASSES: &str = "Prefix(:=<http://example.org/c#>)\n\
     EquivalentClasses(:A ObjectIntersectionOf(:B ObjectSomeValuesFrom(:r ObjectSomeValuesFrom(:t :D))))\n\
     EquivalentClasses( :A  ObjectSomeValuesFrom( ObjectInverseOf(:r) :B ) )\n\
     DisjointClasses(:A ObjectMinCardinality(2 :r :B) ObjectExactCardinality(1 :r))\n\
+    DisjointClasses(:A :B ObjectUnionOf(:C :D))\n\
+    SubClassOf(Annotation(rdfs:comment \"annotated\") :A :B)\n\
+    EquivalentClasses(Annotation(rdfs:comment \"annotated\") :A :B)\n\
     DisjointUnion(:A ObjectHasValue(:r :i) ObjectOneOf(:i :j) ObjectHasSelf(:r))\n\
     SubClassOf(:A # a comment inside an axiom\n\
       ObjectSomeValuesFrom(:r owl:Thing))\n\
@@ -124,6 +127,10 @@ async fn malformed_class_expressions_fail_alike_buffered_or_not() {
         "SubClassOf(:A :B.)",
         "SubClassOf(:A ObjectUnionOf :B)",
         "EquivalentClasses(:A)",
+        "EquivalentClasses()",
+        "SubClassOf(:A :B :C)",
+        "SubClassOf(:A)",
+        "DisjointClasses(:A ObjectComplementOf(:B)",
         "EquivalentClasses(:A ))",
         "EquivalentClasses(:A NoSuchConstructor(:B))",
     ] {

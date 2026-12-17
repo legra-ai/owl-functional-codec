@@ -259,6 +259,9 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
         if self.stage == Stage::Done {
             return Ok(None);
         }
+        if let Some(event) = self.buffered_class_axiom() {
+            return Ok(Some(event));
+        }
         self.stopped = true;
         let event = self.parse_event().await?;
         self.stopped = false;
