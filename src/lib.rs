@@ -5,6 +5,7 @@ mod buffered_token;
 mod class_cursor;
 mod class_expression;
 mod class_frame;
+mod data_range_arity;
 mod lexeme;
 mod lexer;
 mod namespace_cache;
@@ -20,7 +21,7 @@ use iri_rfc3987::Iri;
 use owl_structural_model::{
     Annotation, Axiom, AxiomAnnotations, BlankNodeId, DataRange, Entity, EntityKind,
     FacetRestriction, Individual, KeyProperties, ObjectPropertyChain, ObjectPropertyExpression,
-    OntologyId, OwlLiteral, SubObjectPropertyExpression, UnorderedPair,
+    OntologyId, OwlLiteral, SubObjectPropertyExpression, UnaryDataRange, UnorderedPair,
 };
 use tokio::io::AsyncRead;
 
@@ -33,6 +34,8 @@ const ANNOTATION_DEPTH: usize = 64;
 const ANNOTATION_NODES: usize = 4096;
 const EXPRESSION_DEPTH: usize = 64;
 const EXPRESSION_NODES: usize = 4096;
+/// Syntax error for an n-ary range where OWL 2 requires a unary one.
+const UNARY_DATA_RANGE: &str = "a unary data range";
 
 enum BooleanOperator {
     Intersection,
@@ -414,7 +417,8 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
                             ),
                             "DataPropertyRange" => Axiom::data_property_range(
                                 property,
-                                Box::pin(self.data_range()).await?,
+                                UnaryDataRange::try_new(Box::pin(self.data_range()).await?)
+                                    .map_err(|_| ReadError::Syntax(UNARY_DATA_RANGE))?,
                             ),
                             "DatatypeDefinition" => Axiom::datatype_definition(
                                 property,

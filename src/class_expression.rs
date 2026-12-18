@@ -1,9 +1,12 @@
-use owl_structural_model::{Cardinality, ClassExpression, DataRange, ObjectPropertyExpression};
+use owl_structural_model::{
+    Cardinality, ClassExpression, DataRange, ObjectPropertyExpression, UnaryDataRange,
+};
 
 use crate::class_frame::{CardinalityKind, ClassFrame};
+use crate::data_range_arity::DataRangeArity;
 use tokio::io::AsyncRead;
 
-use super::{BooleanOperator, EXPRESSION_DEPTH, EXPRESSION_NODES, ReadError};
+use super::{BooleanOperator, EXPRESSION_DEPTH, EXPRESSION_NODES, ReadError, UNARY_DATA_RANGE};
 use super::{FunctionalReader, Token, is_inverse_keyword, is_iri_token};
 
 enum ClassHead {
@@ -232,7 +235,10 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
                         "at least one data property before the data range",
                     ));
                 }
-                let range = self.class_data_range(token, nodes, depth).await?;
+                let range = self
+                    .class_data_range(token, nodes, depth)
+                    .await?
+                    .at_property_count(properties.len())?;
                 if keyword == "DataSomeValuesFrom" {
                     ClassExpression::data_some_values_from(properties, range)
                 } else {
@@ -255,7 +261,10 @@ impl<R: AsyncRead + Unpin> FunctionalReader<R> {
                     self.lookahead = Some(token);
                     None
                 } else {
-                    Some(self.class_data_range(token, nodes, depth).await?)
+                    Some(
+                        UnaryDataRange::try_new(self.class_data_range(token, nodes, depth).await?)
+                            .map_err(|_| ReadError::Syntax(UNARY_DATA_RANGE))?,
+                    )
                 };
                 match keyword {
                     "DataMinCardinality" => {

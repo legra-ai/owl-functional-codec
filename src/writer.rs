@@ -490,20 +490,10 @@ impl Encoder<'_> {
             }
             Axiom::DataPropertyRange {
                 property, range, ..
-            }
-            | Axiom::DatatypeDefinition {
-                datatype: property,
-                range,
-                ..
-            } => {
-                self.append(axiom.kind().functional_syntax_production())?;
-                self.append("(")?;
-                self.iri(property)?;
-                self.append(" ")?;
-                let mut nodes = 0;
-                self.data_range(range, 1, &mut nodes)?;
-                self.append(")\n")
-            }
+            } => self.property_data_range_axiom(axiom, property, range.as_data_range()),
+            Axiom::DatatypeDefinition {
+                datatype, range, ..
+            } => self.property_data_range_axiom(axiom, datatype, range),
             Axiom::FunctionalDataProperty { property, .. } => {
                 self.iri_axiom("FunctionalDataProperty", [property])
             }
@@ -703,6 +693,21 @@ impl Encoder<'_> {
         Ok(())
     }
 
+    fn property_data_range_axiom(
+        &mut self,
+        axiom: &Axiom,
+        subject: &Iri<String>,
+        range: &DataRange,
+    ) -> Result<(), WriteError> {
+        self.append(axiom.kind().functional_syntax_production())?;
+        self.append("(")?;
+        self.iri(subject)?;
+        self.append(" ")?;
+        let mut nodes = 0;
+        self.data_range(range, 1, &mut nodes)?;
+        self.append(")\n")
+    }
+
     fn data_range(
         &mut self,
         range: &DataRange,
@@ -714,7 +719,9 @@ impl Encoder<'_> {
         }
         reserve_data_range_node(nodes)?;
         let operands = match range {
-            DataRange::Datatype(iri) => return self.iri(iri),
+            DataRange::Datatype(iri) | DataRange::NaryDatatype { datatype: iri, .. } => {
+                return self.iri(iri);
+            }
             DataRange::DataIntersectionOf(operands) | DataRange::DataUnionOf(operands) => {
                 operands.as_slice()
             }
@@ -894,7 +901,7 @@ impl Encoder<'_> {
                 self.append(cardinality.as_str())?;
                 self.append(" ")?;
                 self.iri(property)?;
-                if !matches!(range, DataRange::Datatype(iri) if iri.as_str() == BuiltInEntity::Literal.as_str())
+                if !matches!(range.as_data_range(), DataRange::Datatype(iri) if iri.as_str() == BuiltInEntity::Literal.as_str())
                 {
                     self.append(" ")?;
                     self.data_range(range, depth + 1, nodes)?;
