@@ -4,6 +4,7 @@ use crate::{
     codec::Codec,
     competitors::{Horned, HornedOntology, SnomedOwl},
     corpus::Corpus,
+    tree_sitter::TreeSitter,
 };
 
 /// One measured operation.
@@ -14,6 +15,7 @@ pub enum Subject {
     HornedOwlStream,
     HornedOwlRead,
     HornedPestRead,
+    TreeSitterRead,
     CodecWrite,
     HornedOwlWrite,
     CodecReadSnomed,
@@ -35,12 +37,13 @@ pub enum Input {
 }
 
 impl Subject {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::CodecRead,
         Self::CodecReadCollect,
         Self::HornedOwlStream,
         Self::HornedOwlRead,
         Self::HornedPestRead,
+        Self::TreeSitterRead,
         Self::CodecWrite,
         Self::HornedOwlWrite,
         Self::CodecReadSnomed,
@@ -60,6 +63,7 @@ impl Subject {
             Self::HornedOwlStream => "horned-owl 7.1 ofn stream",
             Self::HornedOwlRead => "horned-owl 7.1 ofn",
             Self::HornedPestRead => "horned-pest 0.2 ofn",
+            Self::TreeSitterRead => "tree-sitter-owl-fn 1.5 (syntax tree)",
             Self::CodecWrite => "owl-functional-codec",
             Self::HornedOwlWrite => "horned-owl 7.1 ofn",
             Self::CodecReadSnomed => "owl-functional-codec",
@@ -102,6 +106,7 @@ impl Subject {
             (Self::HornedOwlStream, _) => Horned::count_stream(corpus.text()),
             (Self::HornedOwlRead, _) => Horned::axioms(&Horned::read(corpus.text())),
             (Self::HornedPestRead, _) => Horned::axioms(&Horned::read_pest(corpus.text())),
+            (Self::TreeSitterRead, _) => TreeSitter::axioms(corpus.text()),
             (Self::CodecWrite, Input::Events(events)) => Codec::new().write(events).len(),
             (Self::HornedOwlWrite, Input::Ontology(ontology)) => Horned::write(ontology).len(),
             (Self::CodecReadSnomed, _) => Codec::new().count(corpus.snomed().document()),
