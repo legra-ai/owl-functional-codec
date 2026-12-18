@@ -65,7 +65,7 @@ jobs:
           cat report.md >> "$GITHUB_STEP_SUMMARY" || true  # summary is cosmetic
           echo "rc=$rc" >> "$GITHUB_OUTPUT" || exit 1
           exit 0
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: competitor-watch
           path: |
