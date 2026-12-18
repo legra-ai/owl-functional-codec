@@ -28,9 +28,10 @@ pub(super) enum Token {
     Language(String),
 }
 
-/// The boxed future of [`Lexer::next_unbuffered`].
+/// The boxed future of [`Lexer::next_unbuffered`]. It is `Send`, so the
+/// reader's futures are: a reader can be pulled on a multi-threaded executor.
 pub(super) type UnbufferedToken<'a> =
-    Pin<Box<dyn Future<Output = Result<Option<Token>, ReadError>> + 'a>>;
+    Pin<Box<dyn Future<Output = Result<Option<Token>, ReadError>> + Send + 'a>>;
 
 impl Token {
     /// The byte of a one-byte punctuation token.
@@ -71,7 +72,7 @@ pub(super) struct Lexer<R> {
     spill: Vec<u8>,
 }
 
-impl<R: AsyncRead + Unpin> Lexer<R> {
+impl<R: AsyncRead + Unpin + Send> Lexer<R> {
     pub(super) fn new(source: R, buffer: usize, limit: usize) -> Self {
         Self {
             source: BufReader::with_capacity(buffer, source),

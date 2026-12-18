@@ -5,7 +5,7 @@ use tokio::io::AsyncRead;
 
 use super::{ANNOTATION_DEPTH, ANNOTATION_NODES, FunctionalReader, ReadError, Token};
 
-impl<R: AsyncRead + Unpin> FunctionalReader<R> {
+impl<R: AsyncRead + Unpin + Send> FunctionalReader<R> {
     pub(super) async fn axiom_annotations(&mut self) -> Result<AxiomAnnotations, ReadError> {
         let mut nodes = 0;
         let mut annotations = Vec::new();

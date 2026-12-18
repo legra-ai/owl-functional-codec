@@ -71,7 +71,7 @@ fn limits() -> Limits {
     }
 }
 
-async fn events<R: AsyncRead + Unpin>(source: R) -> Vec<Event> {
+async fn events<R: AsyncRead + Unpin + Send>(source: R) -> Vec<Event> {
     let mut reader = FunctionalReader::new(source, limits());
     let mut parsed = Vec::new();
     while let Some(event) = reader.next_event().await.unwrap() {
@@ -99,7 +99,7 @@ async fn chunked_input_reads_the_same_events() {
 }
 
 /// Every outcome until the first error, rendered for comparison.
-async fn outcomes<R: AsyncRead + Unpin>(source: R) -> Vec<String> {
+async fn outcomes<R: AsyncRead + Unpin + Send>(source: R) -> Vec<String> {
     let mut reader = FunctionalReader::new(source, limits());
     let mut seen = Vec::new();
     loop {
