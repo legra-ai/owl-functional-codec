@@ -1,5 +1,5 @@
 use iri_rfc3987::Iri;
-use owl_structural_model::{Axiom, ClassExpression, DataRange, OntologyId};
+use owl_structural_model::{Axiom, ClassExpression, DataRange, OntologyId, UnaryDataRange};
 use std::num::NonZeroUsize;
 fn iri(value: &str) -> Iri<String> {
     Iri::parse_owned(value.to_owned()).unwrap()
@@ -12,7 +12,7 @@ fn axioms() -> [Axiom; 6] {
         Axiom::data_property_domain(iri("urn:p"), ClassExpression::named(iri("urn:C"))),
         Axiom::data_property_range(
             iri("urn:p"),
-            DataRange::Datatype(iri("http://www.w3.org/2001/XMLSchema#string")),
+            UnaryDataRange::datatype(iri("http://www.w3.org/2001/XMLSchema#string")),
         ),
         Axiom::functional_data_property(iri("urn:p")),
         Axiom::sub_data_property_of(iri("urn:p"), iri("urn:q")),
@@ -151,7 +151,10 @@ async fn nested_data_ranges_round_trip_in_range_and_definition_axioms() {
     ])
     .unwrap();
     let expected = [
-        Axiom::data_property_range(iri("urn:p"), range.clone()),
+        Axiom::data_property_range(
+            iri("urn:p"),
+            UnaryDataRange::try_new(range.clone()).unwrap(),
+        ),
         Axiom::datatype_definition(iri("urn:d"), range),
     ]
     .map(|axiom| Event::Axiom(Box::new(axiom)));

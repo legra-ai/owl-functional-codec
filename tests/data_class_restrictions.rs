@@ -5,7 +5,7 @@ use owl_functional_codec::{
     Event, FunctionalReader, FunctionalWriter, Limits, ReadError, WriteLimits,
 };
 use owl_structural_model::{
-    Axiom, Cardinality, ClassExpression, DataRange, OntologyId, OwlLiteral,
+    Axiom, Cardinality, ClassExpression, DataRange, OntologyId, OwlLiteral, UnaryDataRange,
 };
 
 fn size(value: usize) -> NonZeroUsize {
@@ -24,7 +24,7 @@ fn limits() -> Limits {
 #[tokio::test]
 async fn all_data_restrictions_round_trip_with_explicit_and_default_ranges() {
     let source = br#"Ontology(SubClassOf(<urn:C> ObjectUnionOf(
-        DataSomeValuesFrom(<urn:p> <urn:q> <urn:p> DataOneOf("01"^^xsd:integer))
+        DataSomeValuesFrom(<urn:p> DataOneOf("01"^^xsd:integer))
         DataAllValuesFrom(<urn:p> <urn:d>)
         DataHasValue(<urn:q> "hello"@en)
         DataMinCardinality(000184467440737095516160 <urn:p>)
@@ -38,7 +38,7 @@ async fn all_data_restrictions_round_trip_with_explicit_and_default_ranges() {
         ClassExpression::named(iri("urn:C")),
         ClassExpression::object_union_of(vec![
             ClassExpression::data_some_values_from(
-                vec![p.clone(), q.clone(), p.clone()],
+                vec![p.clone()],
                 DataRange::data_one_of(vec![OwlLiteral::typed("01", datatype.clone()).unwrap()])
                     .unwrap(),
             )
@@ -59,12 +59,12 @@ async fn all_data_restrictions_round_trip_with_explicit_and_default_ranges() {
             ClassExpression::data_max_cardinality(
                 Cardinality::from(2),
                 q,
-                Some(DataRange::data_complement_of(d)),
+                Some(UnaryDataRange::try_new(DataRange::data_complement_of(d)).unwrap()),
             ),
             ClassExpression::data_exact_cardinality(
                 Cardinality::from(0),
                 p,
-                Some(DataRange::datatype(datatype)),
+                Some(UnaryDataRange::datatype(datatype)),
             ),
         ])
         .unwrap(),
@@ -92,7 +92,7 @@ async fn all_data_restrictions_round_trip_with_explicit_and_default_ranges() {
     writer.write_event(&Event::End).await.unwrap();
     let output = writer.into_inner();
     let form = str::from_utf8(&output).unwrap();
-    assert!(form.contains("DataSomeValuesFrom(<urn:p> <urn:q> <urn:p> DataOneOf("));
+    assert!(form.contains("DataSomeValuesFrom(<urn:p> DataOneOf("));
     assert!(form.contains("DataMinCardinality(184467440737095516160 <urn:p>)"));
     let mut reader = FunctionalReader::new(output.as_slice(), limits());
     assert!(matches!(
@@ -114,6 +114,7 @@ async fn rejects_malformed_data_restriction_arguments() {
         "DataMinCardinality(-0 <urn:p>)",
         "DataMaxCardinality(3 ObjectInverseOf(<urn:p>))",
         "DataExactCardinality(1 <urn:p> <urn:d> <urn:e>)",
+        "DataSomeValuesFrom(<urn:p> <urn:q> DataOneOf(\"a\"))",
     ] {
         let source = format!("Ontology(SubClassOf(<urn:C> {restriction}))");
         let mut reader = FunctionalReader::new(source.as_bytes(), limits());
