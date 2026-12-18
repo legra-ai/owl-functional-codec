@@ -214,7 +214,7 @@ impl<'a> ClassCursor<'a> {
     }
 }
 
-impl<R: AsyncRead + Unpin> FunctionalReader<R> {
+impl<R: AsyncRead + Unpin + Send> FunctionalReader<R> {
     /// The next class expression when it lies wholly in the buffered bytes
     /// and [`ClassCursor`] accepts it; `None` consumes nothing.
     pub(crate) fn buffered_class_expression(&mut self) -> Option<ClassExpression> {

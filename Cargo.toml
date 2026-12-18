@@ -21,7 +21,7 @@ tokio = { version = "1", features = ["io-util"] }
 winnow = "1"
 
 [dev-dependencies]
-tokio = { version = "1", features = ["macros", "rt", "io-util", "time"] }
+tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "io-util", "time"] }
 horned-owl = { version = "7.1.0", default-features = false }
 horned-pest = "0.2.0"
 snomed-owl = "0.62.0"

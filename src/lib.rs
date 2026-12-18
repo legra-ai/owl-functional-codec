@@ -224,7 +224,7 @@ pub struct FunctionalReader<R> {
     stopped: bool,
 }
 
-impl<R: AsyncRead + Unpin> FunctionalReader<R> {
+impl<R: AsyncRead + Unpin + Send> FunctionalReader<R> {
     pub const READ_AHEAD_BYTES: usize = 8192;
 
     pub fn new(source: R, limits: Limits) -> Self {
