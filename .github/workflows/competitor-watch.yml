@@ -21,7 +21,7 @@ env:
   # Edit per repo.
   BENCH: comparison
   # snomed-core only builds the SNOMED CT identifiers for snomed-owl's corpus.
-  COMPETITORS: horned-owl horned-pest snomed-owl snomed-core
+  COMPETITORS: horned-owl horned-pest snomed-owl tree-sitter-owl-fn tree-sitter
   METRIC: both
   RUNS: '5'
 

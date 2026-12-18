@@ -26,6 +26,8 @@ horned-owl = { version = "7.1.0", default-features = false }
 horned-pest = "0.2.0"
 snomed-owl = "0.62.0"
 snomed-core = "0.62.0"
+tree-sitter-owl-fn = "1.5.1"
+tree-sitter = "0.27.3"
 
 [[bench]]
 name = "comparison"
