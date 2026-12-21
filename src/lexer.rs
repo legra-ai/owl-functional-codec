@@ -2,14 +2,17 @@ use std::{future::Future, pin::Pin};
 
 use iri_rfc3987::Iri;
 use rdf_winnow::Input;
-use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
+use tokio::io::AsyncRead;
 use winnow::Partial;
 use winnow::stream::StreamIsPartial;
 
 use crate::{
     ReadError,
+    budget::MemoryPlan,
     buffered_token::BufferedToken,
+    buffers::ReaderBuffers,
     lexeme::{LexFailure, Lexeme},
+    read_ahead::ReadAhead,
     word::Word,
 };
 
@@ -65,7 +68,7 @@ impl Token {
 }
 
 pub(super) struct Lexer<R> {
-    source: BufReader<R>,
+    source: ReadAhead<R>,
     limit: usize,
     /// The bytes of one token that crosses the end of the read-ahead
     /// buffer, bounded by `limit`.
@@ -73,18 +76,30 @@ pub(super) struct Lexer<R> {
 }
 
 impl<R: AsyncRead + Unpin + Send> Lexer<R> {
-    pub(super) fn new(source: R, buffer: usize, limit: usize) -> Self {
+    /// Reads `source` in the allocations of `buffer` and `spill`.
+    pub(super) fn new(source: R, buffer: Vec<u8>, spill: Vec<u8>, limit: usize) -> Self {
         Self {
-            source: BufReader::with_capacity(buffer, source),
+            source: ReadAhead::new(source, buffer),
             limit,
-            spill: Vec::new(),
+            spill,
         }
+    }
+
+    /// The emptied input and spill buffers.
+    pub(super) fn into_buffers(mut self) -> (Vec<u8>, Vec<u8>) {
+        self.spill.clear();
+        self.spill.shrink_to(ReaderBuffers::MAX_SPILL);
+        (self.source.into_buffer(), self.spill)
+    }
+
+    pub(super) fn set_plan(&mut self, plan: MemoryPlan) {
+        self.source.set_plan(plan);
     }
 
     /// Skip whitespace a buffered chunk at a time; whether a byte follows.
     async fn skip_whitespace(&mut self) -> Result<bool, ReadError> {
         loop {
-            let buffer = self.source.fill_buf().await.map_err(ReadError::Io)?;
+            let buffer = self.source.fill().await.map_err(ReadError::Io)?;
             if buffer.is_empty() {
                 return Ok(false);
             }
@@ -166,7 +181,7 @@ impl<R: AsyncRead + Unpin + Send> Lexer<R> {
     /// bytes are consumed.
     async fn lex(&mut self) -> Result<Option<Token>, ReadError> {
         let limit = self.limit;
-        let buffer = self.source.fill_buf().await.map_err(ReadError::Io)?;
+        let buffer = self.source.fill().await.map_err(ReadError::Io)?;
         match Self::lexed(buffer, buffer.is_empty(), limit)? {
             Err(LexFailure::Incomplete) if !buffer.is_empty() => {}
             Err(failure) => return Err(failure.into_error()),
@@ -177,7 +192,7 @@ impl<R: AsyncRead + Unpin + Send> Lexer<R> {
         }
         self.spill.clear();
         loop {
-            let buffer = self.source.fill_buf().await.map_err(ReadError::Io)?;
+            let buffer = self.source.fill().await.map_err(ReadError::Io)?;
             let eof = buffer.is_empty();
             let held = self.spill.len();
             let taken = buffer.len().min((limit + 1).saturating_sub(held));

@@ -20,7 +20,8 @@ axioms accept a named or inverse property and a supported class expression.
 property, preserving subject and object positions. It returns ontology IDs and
 axioms from `owl-structural-model` and leaves import retrieval to the caller.
 
-The reader bounds input read-ahead to 8 KiB, with caller limits for tokens,
+The reader bounds input read-ahead to 8 KiB by default (see
+[Memory](#memory)), with caller limits for tokens,
 comments, expanded IRIs, and retained prefix count. A class axiom list is
 limited to 1024 operands by default, configurable with
 `FunctionalReader::with_class_operand_limit`. Errors and cancelled
@@ -70,6 +71,78 @@ The reader and writer default to 1024 operands for n-ary class, object
 property, data property and individual axioms, and for object property
 chains. Configure class axiom and chain limits on both sides when using
 non-default limits.
+
+## Memory
+
+`FunctionalReader::with_memory_budget` sets how many bytes the reader's input
+buffer may take. The budget changes speed and memory, never which events are
+read or when one is returned: an event is returned as soon as its bytes have
+arrived, whatever the size of the buffer.
+
+`MemoryBudget` and `MemoryBudgetError` come from
+[`memory-budget`](https://docs.rs/memory-budget/latest/memory_budget/reader/),
+which the other codecs share. The default is 8 KiB. The smallest budget is
+512 bytes, and less is refused with `MemoryBudgetError`. A larger budget
+starts at 8 KiB and doubles only while reads fill the buffer, so a slow
+source never pays for it.
+
+Time relative to the default, and peak heap, for a generated document of
+11.4 MB (median of six hosted runners: AMD EPYC 9V74, Intel Xeon 6975P-C and
+8370C, Neoverse-V3):
+
+| Budget | Time, in memory | Time, `tokio::fs` | Peak heap, in memory | Peak heap, `tokio::fs` |
+| ---: | ---: | ---: | ---: | ---: |
+| 512 B | 1.06 | 3.2 | 6.7 KB | 7.6 KB |
+| 1 KiB | 1.03 | 2.1 | 8.2 KB | 9.3 KB |
+| 4 KiB | 1.01 | 1.16 | 13.3 KB | 17.4 KB |
+| 8 KiB (default) | 1.00 | 1.00 | 17.4 KB | 25.6 KB |
+| 16 KiB | 1.00 | 0.93 | 25.6 KB | 42.3 KB |
+| 32 KiB | 1.00 | 0.89 | 42.0 KB | 74.8 KB |
+| 64 KiB | 1.00 | 0.87 | 74.8 KB | 140 KB |
+| 128 KiB | 0.99 | 0.86 | 140 KB | 271 KB |
+
+In memory a larger buffer gains nothing. Every read of a `tokio::fs::File` is
+a round trip to another thread, so there it pays, and the file holds a buffer
+of the same size.
+
+The budget is not a cap on the reader's heap. These parts depend on the
+document and come on top of it:
+
+| Memory | Limit |
+| --- | --- |
+| A token that crosses the end of the input buffer | `Limits::token_bytes` |
+| The prefix table, with the four standard prefixes | `Limits::prefixes` |
+| The event being read | the operand, nesting and node limits above |
+
+### Many files
+
+`FunctionalReader::into_buffers` drops the source and all state of its
+document and returns its `ReaderBuffers`; `FunctionalReader::with_buffers`
+reads another document in them. Nothing of the earlier document carries over,
+also when it failed or was abandoned.
+
+```rust
+use owl_functional_codec::{Event, FunctionalReader, Limits, ReadError, ReaderBuffers};
+use tokio::fs::File;
+
+async fn count_axioms(files: Vec<File>, limits: Limits) -> Result<usize, ReadError> {
+    let mut buffers = ReaderBuffers::new();
+    let mut axioms = 0;
+    for file in files {
+        let mut reader = FunctionalReader::with_buffers(file, limits, buffers);
+        while let Some(event) = reader.next_event().await? {
+            axioms += usize::from(matches!(event, Event::Axiom(_)));
+        }
+        buffers = reader.into_buffers();
+    }
+    Ok(axioms)
+}
+```
+
+Reuse saves 21 allocations per document. In memory that is about 7 % of the
+time for a document of 0.7 KB and 2 % at 0.7 to 6 KB. Through `tokio::fs`
+opening and reading the file hides it (1 %). There, reading a file known to be small with
+one `tokio::fs::read` and parsing it from memory takes a third less time.
 
 ## Standards and conformance targets
 

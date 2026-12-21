@@ -58,15 +58,39 @@ impl PrefixTable {
     /// The syntax the table abbreviates and expands names in.
     pub(crate) const SYNTAX: NameSyntax = SYNTAX;
 
-    /// The reader's table: the standard prefixes are bound but not counted.
-    pub(crate) fn with_standard(limit: usize) -> Self {
-        let mut table = Self::empty(limit);
+    /// The most declarations [`Self::into_standard`] removes: each removal
+    /// costs time in proportion to the bindings left.
+    const MAX_FORGOTTEN: usize = 16;
+
+    /// The reader's table: the standard prefixes are bound but not counted,
+    /// and no other prefix may be declared until [`Self::set_limit`].
+    pub(crate) fn with_standard() -> Self {
+        let mut table = Self::empty(0);
         for (label, namespace) in STANDARD {
             let label = PrefixLabel::try_new(label.to_owned()).expect("standard prefix label");
             let namespace = Iri::parse_owned(namespace.to_owned()).expect("standard namespace");
             table.insert(label, namespace);
         }
         table
+    }
+
+    /// Admit at most `limit` declarations.
+    pub(crate) fn set_limit(&mut self, limit: usize) {
+        self.limit = limit;
+    }
+
+    /// This table without the prefixes a document declared, as
+    /// [`Self::with_standard`] builds it. `None` when the document declared
+    /// so many that a new table costs less time and memory.
+    pub(crate) fn into_standard(mut self) -> Option<Self> {
+        if self.declared > Self::MAX_FORGOTTEN {
+            return None;
+        }
+        for binding in self.bindings.drain(STANDARD.len()..) {
+            self.map.undeclare(binding.label.as_str());
+        }
+        self.declared = 0;
+        Some(self)
     }
 
     /// The writer's table: only prefixes the document declares abbreviate.
