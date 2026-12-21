@@ -358,6 +358,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
+name = "memory-budget"
+version = "0.1.35"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e21b1f8de2ee9fcec15df9bfc44a988f58d34418d79102a07488108d10cc24ee"
+dependencies = [
+ "rhusky",
+]
+
+[[package]]
 name = "nom"
 version = "8.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -389,6 +398,7 @@ dependencies = [
  "horned-pest",
  "iri-namespace",
  "iri-rfc3987",
+ "memory-budget",
  "owl-structural-model",
  "rdf-structural-model",
  "rdf-winnow",

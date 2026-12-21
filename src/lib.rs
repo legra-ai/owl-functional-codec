@@ -1,7 +1,9 @@
 //! Asynchronous reader and writer for a subset of OWL 2 Functional-Style Syntax.
 
 mod annotation;
+mod budget;
 mod buffered_token;
+mod buffers;
 mod class_cursor;
 mod class_expression;
 mod class_frame;
@@ -10,9 +12,12 @@ mod lexeme;
 mod lexer;
 mod namespace_cache;
 mod prefixes;
+mod read_ahead;
 mod word;
 mod writer;
 
+pub use buffers::ReaderBuffers;
+pub use memory_budget::reader::{MemoryBudget, MemoryBudgetError};
 pub use writer::{FunctionalWriter, WriteError, WriteLimits};
 
 use std::{fmt, io, num::NonZeroUsize};
@@ -207,7 +212,7 @@ enum Stage {
     Done,
 }
 
-/// A UTF-8 Functional-Style document reader with fixed read-ahead, bounded
+/// A UTF-8 Functional-Style document reader with bounded read-ahead,
 /// tokens, and a bounded prefix table. Cancelling an in-flight call stops
 /// the reader because the call may have consumed part of a production.
 pub struct FunctionalReader<R> {
@@ -225,21 +230,11 @@ pub struct FunctionalReader<R> {
 }
 
 impl<R: AsyncRead + Unpin + Send> FunctionalReader<R> {
-    pub const READ_AHEAD_BYTES: usize = 8192;
+    /// The default input buffer, see [`Self::with_memory_budget`].
+    pub const READ_AHEAD_BYTES: usize = budget::MemoryPlan::FIRST_INPUT;
 
     pub fn new(source: R, limits: Limits) -> Self {
-        Self {
-            lexer: Lexer::new(source, Self::READ_AHEAD_BYTES, limits.token_bytes.get()),
-            limits,
-            class_operand_limit: AXIOM_OPERANDS,
-            property_chain_limit: AXIOM_OPERANDS,
-            prefixes: PrefixTable::with_standard(limits.prefixes),
-            lookahead: None,
-            class_frames: Vec::new(),
-            blank_scope: None,
-            stage: Stage::Prefixes,
-            stopped: false,
-        }
+        Self::with_buffers(source, limits, ReaderBuffers::new())
     }
 
     /// Set the maximum number of list operands in one n-ary class axiom.
