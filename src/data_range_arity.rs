@@ -5,7 +5,7 @@
 //! arity. The reader parses every range as unary and then lifts it to the
 //! property count here.
 
-use owl_structural_model::{DataArity, DataRange, OperandSet};
+use owl_structural_model::{DataArity, DataRange};
 
 use crate::ReadError;
 
@@ -30,15 +30,17 @@ impl DataRangeArity for DataRange {
 }
 
 trait LiftArity: Sized {
-    fn lift(self, arity: DataArity) -> Result<Self, ReadError>;
+    /// A copy of this range at `arity`. Lifting from a reference copies each
+    /// name once, whatever the nesting.
+    fn lift(&self, arity: DataArity) -> Result<Self, ReadError>;
 }
 
 impl LiftArity for DataRange {
-    fn lift(self, arity: DataArity) -> Result<Self, ReadError> {
+    fn lift(&self, arity: DataArity) -> Result<Self, ReadError> {
         match self {
-            Self::Datatype(datatype) => Self::nary_datatype(datatype, arity)
+            Self::Datatype(datatype) => Self::nary_datatype(datatype.clone(), arity)
                 .map_err(|_| ReadError::Syntax(UNARY_ONLY_RANGE)),
-            Self::NaryDatatype { .. } if self.arity() == arity => Ok(self),
+            Self::NaryDatatype { .. } if self.arity() == arity => Ok(self.clone()),
             Self::DataIntersectionOf(operands) => {
                 Self::data_intersection_of(lift_operands(operands, arity)?)
                     .map_err(|_| ReadError::Syntax(UNARY_ONLY_RANGE))
@@ -53,16 +55,8 @@ impl LiftArity for DataRange {
     }
 }
 
-fn lift_operands(
-    operands: OperandSet<DataRange, 2>,
-    arity: DataArity,
-) -> Result<Vec<DataRange>, ReadError> {
+fn lift_operands(operands: &[DataRange], arity: DataArity) -> Result<Vec<DataRange>, ReadError> {
     // bounded: operands of one data range, already admitted by the reader's
     // data-range node budget.
-    operands
-        .as_slice()
-        .iter()
-        .cloned()
-        .map(|operand| operand.lift(arity))
-        .collect()
+    operands.iter().map(|operand| operand.lift(arity)).collect()
 }

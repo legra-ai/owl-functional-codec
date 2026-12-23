@@ -2,9 +2,19 @@
 
 use std::io;
 
+use rdf_structural_model::DocumentPosition;
 use tokio::io::{AsyncRead, AsyncReadExt};
 
 use crate::budget::MemoryPlan;
+
+/// Where a token starts.
+#[derive(Clone, Copy)]
+enum TokenStart {
+    /// At this index of the buffer.
+    Buffered(usize),
+    /// In bytes that have left the buffer.
+    Passed(DocumentPosition),
+}
 
 /// Buffers a source. It reads only when no byte is left, one read at a time
 /// and only while polled, so no byte that has arrived waits for a later one.
@@ -14,6 +24,13 @@ pub(crate) struct ReadAhead<R> {
     bytes: Vec<u8>,
     /// `bytes[start..]` is not consumed yet; at most `bytes.len()`.
     start: usize,
+    /// The document position of the buffer's first byte. Lines are counted
+    /// only over text that leaves the buffer.
+    front: DocumentPosition,
+    /// Where the last token starts.
+    token: TokenStart,
+    /// Where the production being read starts.
+    statement: TokenStart,
     /// The size of the buffer from the next read on.
     capacity: usize,
     /// The size up to which reads that fill the buffer double it.
@@ -29,6 +46,9 @@ impl<R> ReadAhead<R> {
             source,
             bytes: buffer,
             start: 0,
+            front: DocumentPosition::START,
+            token: TokenStart::Buffered(0),
+            statement: TokenStart::Buffered(0),
             capacity: plan.first_input(),
             max_capacity: plan.max_input(),
         }
@@ -56,9 +76,38 @@ impl<R> ReadAhead<R> {
         self.start = (self.start + count).min(self.bytes.len());
     }
 
+    /// Record that a token starts `skipped` bytes after the consumed ones.
+    #[inline]
+    pub(crate) fn mark_token(&mut self, skipped: usize) {
+        self.token = TokenStart::Buffered(self.start + skipped);
+    }
+
+    /// The document position [`Self::mark_token`] recorded last.
+    pub(crate) fn token_position(&self) -> DocumentPosition {
+        self.position(self.token)
+    }
+
+    pub(crate) fn mark_statement(&mut self) {
+        self.statement = self.token;
+    }
+
+    pub(crate) fn return_to_statement(&mut self) {
+        self.token = self.statement;
+    }
+
+    fn position(&self, start: TokenStart) -> DocumentPosition {
+        match start {
+            TokenStart::Buffered(index) => self.front.after(&self.bytes[..index]),
+            TokenStart::Passed(position) => position,
+        }
+    }
+
     /// Empty the buffer, whose bytes are all consumed, and give it its
     /// planned size, which is returned.
     fn make_room(&mut self) -> usize {
+        self.token = TokenStart::Passed(self.position(self.token));
+        self.statement = TokenStart::Passed(self.position(self.statement));
+        self.front = self.front.after(&self.bytes);
         self.bytes.clear();
         self.start = 0;
         // A larger buffer left by an earlier document is used in full,

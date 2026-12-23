@@ -1,6 +1,7 @@
 use std::{future::Future, pin::Pin};
 
 use iri_rfc3987::Iri;
+use rdf_structural_model::DocumentPosition;
 use rdf_winnow::Input;
 use tokio::io::AsyncRead;
 use winnow::Partial;
@@ -11,6 +12,7 @@ use crate::{
     budget::MemoryPlan,
     buffered_token::BufferedToken,
     buffers::ReaderBuffers,
+    end_scan::EndScan,
     lexeme::{LexFailure, Lexeme},
     read_ahead::ReadAhead,
     word::Word,
@@ -96,6 +98,24 @@ impl<R: AsyncRead + Unpin + Send> Lexer<R> {
         self.source.set_plan(plan);
     }
 
+    /// Where the last token starts, or the end of the document once it is
+    /// reached.
+    pub(super) fn token_position(&self) -> DocumentPosition {
+        self.source.token_position()
+    }
+
+    /// Remember the last token as the start of a prefix declaration, header or
+    /// axiom.
+    pub(super) fn mark_statement(&mut self) {
+        self.source.mark_statement();
+    }
+
+    /// Let [`Self::token_position`] be the token remembered by
+    /// [`Self::mark_statement`].
+    pub(super) fn return_to_statement(&mut self) {
+        self.source.return_to_statement();
+    }
+
     /// Skip whitespace a buffered chunk at a time; whether a byte follows.
     async fn skip_whitespace(&mut self) -> Result<bool, ReadError> {
         loop {
@@ -117,7 +137,12 @@ impl<R: AsyncRead + Unpin + Send> Lexer<R> {
     pub(super) fn buffered(&mut self) -> Option<Token> {
         loop {
             match BufferedToken::lex(self.source.buffer(), self.limit) {
-                BufferedToken::Complete { token, consumed } => {
+                BufferedToken::Complete {
+                    token,
+                    skipped,
+                    consumed,
+                } => {
+                    self.source.mark_token(skipped);
                     self.source.consume(consumed);
                     return Some(token);
                 }
@@ -138,6 +163,7 @@ impl<R: AsyncRead + Unpin + Send> Lexer<R> {
 
     /// Consume `count` bytes of [`Self::buffer`].
     pub(super) fn consume(&mut self, count: usize) {
+        self.source.mark_token(0);
         self.source.consume(count);
     }
 
@@ -149,6 +175,7 @@ impl<R: AsyncRead + Unpin + Send> Lexer<R> {
         let buffer = self.source.buffer();
         let skipped = BufferedToken::leading_space(buffer);
         let found = buffer.get(skipped) == Some(&byte);
+        self.source.mark_token(skipped);
         self.source.consume(skipped + usize::from(found));
         found
     }
@@ -167,7 +194,9 @@ impl<R: AsyncRead + Unpin + Send> Lexer<R> {
             if let Some(token) = self.buffered() {
                 return Ok(Some(token));
             }
-            if !self.skip_whitespace().await? {
+            let more = self.skip_whitespace().await?;
+            self.source.mark_token(0);
+            if !more {
                 return Ok(None);
             }
             if let Some(token) = self.lex().await? {
@@ -181,9 +210,16 @@ impl<R: AsyncRead + Unpin + Send> Lexer<R> {
     /// bytes are consumed.
     async fn lex(&mut self) -> Result<Option<Token>, ReadError> {
         let limit = self.limit;
+        // One byte more than a token may have shows that it has ended. Never
+        // looking further makes the outcome independent of what is buffered.
+        let most = limit.saturating_add(1);
         let buffer = self.source.fill().await.map_err(ReadError::Io)?;
-        match Self::lexed(buffer, buffer.is_empty(), limit)? {
-            Err(LexFailure::Incomplete) if !buffer.is_empty() => {}
+        let window = &buffer[..buffer.len().min(most)];
+        match Self::lexed(window, window.is_empty(), limit)? {
+            Err(LexFailure::Incomplete) if window.len() > limit => {
+                return Err(ReadError::TokenLimit { limit });
+            }
+            Err(LexFailure::Incomplete) if !window.is_empty() => {}
             Err(failure) => return Err(failure.into_error()),
             Ok((token, used)) => {
                 self.source.consume(used);
@@ -191,12 +227,18 @@ impl<R: AsyncRead + Unpin + Send> Lexer<R> {
             }
         }
         self.spill.clear();
+        let mut end = EndScan::new();
         loop {
             let buffer = self.source.fill().await.map_err(ReadError::Io)?;
             let eof = buffer.is_empty();
             let held = self.spill.len();
-            let taken = buffer.len().min((limit + 1).saturating_sub(held));
+            let taken = buffer.len().min(most.saturating_sub(held));
             self.spill.extend_from_slice(&buffer[..taken]);
+            let due = end.is_due(&self.spill) || eof || self.spill.len() > limit;
+            if !due {
+                self.source.consume(taken);
+                continue;
+            }
             match Self::lexed(&self.spill, eof, limit)? {
                 Err(LexFailure::Incomplete) if !eof => {
                     if self.spill.len() > limit {

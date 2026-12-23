@@ -1,9 +1,11 @@
 //! The document prefix table, backed by [`iri_namespace::PrefixMap`].
 
+use std::collections::HashMap;
+
 use iri_namespace::{Abbreviation, NameSyntax, PrefixLabel, PrefixMap, RedeclarationPolicy};
 use iri_rfc3987::Iri;
 
-use crate::{ReadError, lexer::Token, word::Word};
+use crate::{ReadError, event_budget::EventBudget, lexer::Token, word::Word};
 
 /// The prefixes OWL 2 Functional-Style Syntax predefines (§2.4). A document
 /// may declare them again only with exactly these namespaces (OWL 2
@@ -50,6 +52,9 @@ pub(crate) struct PrefixTable {
     /// The same bindings as `map`, for expansion. Bounded: the standard
     /// prefixes plus at most `limit` declarations.
     bindings: Vec<Binding>,
+    /// Indices into `bindings` by label, once there are more than
+    /// [`Self::MAX_SCANNED`]. Bounded as `bindings` is.
+    by_label: HashMap<String, usize>,
     declared: usize,
     limit: usize,
 }
@@ -61,6 +66,9 @@ impl PrefixTable {
     /// The most declarations [`Self::into_standard`] removes: each removal
     /// costs time in proportion to the bindings left.
     const MAX_FORGOTTEN: usize = 16;
+
+    /// The most bindings searched one after another for a label.
+    const MAX_SCANNED: usize = 32;
 
     /// The reader's table: the standard prefixes are bound but not counted,
     /// and no other prefix may be declared until [`Self::set_limit`].
@@ -98,6 +106,7 @@ impl PrefixTable {
         Self {
             map: PrefixMap::new(RedeclarationPolicy::Reject),
             bindings: Vec::new(),
+            by_label: HashMap::new(),
             declared: 0,
             limit,
         }
@@ -129,6 +138,12 @@ impl PrefixTable {
             label: label.clone(),
             namespace: namespace.clone(),
         });
+        if self.bindings.len() > Self::MAX_SCANNED {
+            let indexed = self.by_label.len();
+            let added = self.bindings.iter().enumerate().skip(indexed);
+            self.by_label
+                .extend(added.map(|(index, binding)| (binding.label.as_str().to_owned(), index)));
+        }
         self.map
             .declare(label, namespace)
             .expect("an admitted or standard label is unbound");
@@ -139,28 +154,34 @@ impl PrefixTable {
         &self,
         token: Token,
         token_bytes: usize,
+        budget: &mut EventBudget,
     ) -> Result<Iri<String>, ReadError> {
         match token {
-            Token::FullIri(iri) => Ok(iri),
-            Token::Word(name) => self.expand(&name, token_bytes),
+            Token::FullIri(iri) => budget.charge(iri.as_str().len()).map(|()| iri),
+            Token::Word(name) => self.expand(&name, token_bytes, budget),
             _ => Err(ReadError::Syntax("IRI")),
         }
     }
 
     /// Expand an abbreviated IRI the lexer read, bounding the expansion by
-    /// `token_bytes`.
+    /// `token_bytes` and charging it to `budget`.
     ///
     /// The lexer validated the prefix as a `PN_PREFIX` and the local part
     /// as a SPARQL 1.0 `PN_LOCAL`, which has no escapes, so the local part
-    /// is its own suffix. The prefix is found among the few bindings
+    /// is its own suffix. The prefix is found among few bindings
     /// without hashing, and only the namespace's last component is read
     /// again with the local part: every namespace was parsed when it was
     /// bound.
-    pub(crate) fn expand(&self, name: &Word, token_bytes: usize) -> Result<Iri<String>, ReadError> {
+    pub(crate) fn expand(
+        &self,
+        name: &Word,
+        token_bytes: usize,
+        budget: &mut EventBudget,
+    ) -> Result<Iri<String>, ReadError> {
         match name.parts() {
             // A blank node is lexed as `_:label`; `_` is no `PN_PREFIX`.
             Some(("_", _)) => Err(ReadError::Syntax("IRI, not a blank node")),
-            Some((prefix, local)) => self.expand_parts(prefix, local, token_bytes),
+            Some((prefix, local)) => self.expand_parts(prefix, local, token_bytes, budget),
             None => Err(ReadError::Syntax("abbreviated IRI")),
         }
     }
@@ -171,6 +192,7 @@ impl PrefixTable {
         prefix: &str,
         local: &str,
         token_bytes: usize,
+        budget: &mut EventBudget,
     ) -> Result<Iri<String>, ReadError> {
         // `prefix:` alone is a prefixName; abbreviatedIRI needs a local part.
         if local.is_empty() {
@@ -183,6 +205,7 @@ impl PrefixTable {
         if namespace > token_bytes || local.len() > token_bytes - namespace {
             return Err(ReadError::TokenLimit { limit: token_bytes });
         }
+        budget.charge(namespace + local.len())?;
         binding
             .namespace
             .with_suffix(local)
@@ -192,7 +215,13 @@ impl PrefixTable {
     /// The binding of `prefix`. Declared bindings, which a document uses
     /// most, are searched before the standard ones, and labels are compared
     /// inline: a `memcmp` call per candidate label dominated expansion.
+    /// Many bindings are hashed instead, so that a name costs no more in a
+    /// document that declares thousands of prefixes.
     fn binding(&self, prefix: &str) -> Option<&Binding> {
+        if !self.by_label.is_empty() {
+            let index = *self.by_label.get(prefix)?;
+            return self.bindings.get(index);
+        }
         self.bindings
             .iter()
             .rev()

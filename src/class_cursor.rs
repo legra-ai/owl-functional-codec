@@ -15,7 +15,8 @@ use tokio::io::AsyncRead;
 
 use crate::{
     BooleanOperator, EXPRESSION_DEPTH, EXPRESSION_NODES, Event, FunctionalReader, Stage,
-    buffered_token::BufferedToken, class_frame::ClassFrame, lexeme::Lexeme, prefixes::PrefixTable,
+    buffered_token::BufferedToken, class_frame::ClassFrame, event_budget::EventBudget,
+    lexeme::Lexeme, prefixes::PrefixTable,
 };
 
 /// Reads tokens from a buffered chunk without consuming it.
@@ -24,6 +25,17 @@ pub(crate) struct ClassCursor<'a> {
     at: usize,
     prefixes: &'a PrefixTable,
     token_bytes: usize,
+    /// What the event may still hold.
+    budget: EventBudget,
+}
+
+/// What a cursor parsed.
+pub(crate) struct Parsed<T> {
+    pub(crate) value: T,
+    /// The bytes of the chunk it spans.
+    pub(crate) consumed: usize,
+    /// What the event may hold after it.
+    pub(crate) budget: EventBudget,
 }
 
 /// A token as the cursor reads it, borrowed from the chunk and validated
@@ -46,12 +58,26 @@ enum Head {
 }
 
 impl<'a> ClassCursor<'a> {
-    pub(crate) fn new(chunk: &'a [u8], prefixes: &'a PrefixTable, token_bytes: usize) -> Self {
+    pub(crate) fn new(
+        chunk: &'a [u8],
+        prefixes: &'a PrefixTable,
+        token_bytes: usize,
+        budget: EventBudget,
+    ) -> Self {
         Self {
             chunk,
             at: 0,
             prefixes,
             token_bytes,
+            budget,
+        }
+    }
+
+    fn parsed<T>(self, value: T) -> Parsed<T> {
+        Parsed {
+            value,
+            consumed: self.at,
+            budget: self.budget,
         }
     }
 
@@ -61,9 +87,9 @@ impl<'a> ClassCursor<'a> {
     pub(crate) fn class_expression(
         mut self,
         frames: &mut Vec<ClassFrame>,
-    ) -> Option<(ClassExpression, usize)> {
+    ) -> Option<Parsed<ClassExpression>> {
         let expression = self.expression(frames)?;
-        Some((expression, self.at))
+        Some(self.parsed(expression))
     }
 
     /// Parse one unannotated `SubClassOf`, `EquivalentClasses` or
@@ -74,7 +100,7 @@ impl<'a> ClassCursor<'a> {
         mut self,
         frames: &mut Vec<ClassFrame>,
         operand_limit: usize,
-    ) -> Option<(Box<Axiom>, usize)> {
+    ) -> Option<Parsed<Box<Axiom>>> {
         let Item::Keyword(keyword) = self.item()? else {
             return None;
         };
@@ -101,12 +127,12 @@ impl<'a> ClassCursor<'a> {
                     Axiom::disjoint_classes(classes)
                 }
                 .ok()
-                .map(|axiom| (Box::new(axiom), self.at));
+                .map(|axiom| self.parsed(Box::new(axiom)));
             }
             _ => return None,
         };
         self.punctuation(b')')?;
-        Some((axiom, self.at))
+        Some(self.parsed(axiom))
     }
 
     fn expression(&mut self, frames: &mut Vec<ClassFrame>) -> Option<ClassExpression> {
@@ -127,6 +153,7 @@ impl<'a> ClassCursor<'a> {
                 match self.head(item)? {
                     Head::Complete(expression) => expression,
                     Head::Frame(frame) => {
+                        self.budget.charge(0).ok()?;
                         frames.push(frame);
                         continue;
                     }
@@ -169,12 +196,20 @@ impl<'a> ClassCursor<'a> {
 
     /// The IRI a full IRI or prefixed name denotes; `None` for anything
     /// else, keywords included.
-    fn iri(&self, item: Item<'_>) -> Option<Iri<String>> {
+    fn iri(&mut self, item: Item<'_>) -> Option<Iri<String>> {
         match item {
-            Item::Iri(iri) => Some(iri.to_owned()),
+            Item::Iri(iri) => {
+                self.budget.charge(iri.as_str().len()).ok()?;
+                Some(iri.to_owned())
+            }
             Item::Prefixed(name) => self
                 .prefixes
-                .expand_parts(name.prefix(), name.local(), self.token_bytes)
+                .expand_parts(
+                    name.prefix(),
+                    name.local(),
+                    self.token_bytes,
+                    &mut self.budget,
+                )
                 .ok(),
             Item::Close | Item::Keyword(_) => None,
         }
@@ -226,12 +261,14 @@ impl<R: AsyncRead + Unpin + Send> FunctionalReader<R> {
             self.lexer.buffer(),
             &self.prefixes,
             self.limits.token_bytes.get(),
+            self.event_budget,
         );
         let parsed = cursor.class_expression(&mut frames);
         self.class_frames = frames;
-        let (expression, consumed) = parsed?;
-        self.lexer.consume(consumed);
-        Some(expression)
+        let expression = parsed?;
+        self.lexer.consume(expression.consumed);
+        self.event_budget = expression.budget;
+        Some(expression.value)
     }
 
     /// The next event when it is a class axiom [`ClassCursor::class_axiom`]
@@ -250,12 +287,13 @@ impl<R: AsyncRead + Unpin + Send> FunctionalReader<R> {
             self.lexer.buffer(),
             &self.prefixes,
             self.limits.token_bytes.get(),
+            self.event_budget,
         );
         let parsed = cursor.class_axiom(&mut frames, self.class_operand_limit);
         self.class_frames = frames;
-        let (axiom, consumed) = parsed?;
-        self.lexer.consume(consumed);
+        let axiom = parsed?;
+        self.lexer.consume(axiom.consumed);
         self.stage = Stage::Axioms;
-        Some(Event::Axiom(axiom))
+        Some(Event::Axiom(axiom.value))
     }
 }

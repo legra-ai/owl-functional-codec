@@ -112,7 +112,10 @@ document and come on top of it:
 | --- | --- |
 | A token that crosses the end of the input buffer | `Limits::token_bytes` |
 | The prefix table, with the four standard prefixes | `Limits::prefixes` |
-| The event being read | the operand, nesting and node limits above |
+| The event being read | `with_event_bytes_limit`, and the operand, nesting and node limits above |
+
+A `Vec` that grows may take twice what it holds, and more for the moment it
+moves.
 
 ### Many files
 
@@ -143,6 +146,66 @@ Reuse saves 21 allocations per document. In memory that is about 7 % of the
 time for a document of 0.7 KB and 2 % at 0.7 to 6 KB. Through `tokio::fs`
 opening and reading the file hides it (1 %). There, reading a file known to be small with
 one `tokio::fs::read` and parsing it from memory takes a third less time.
+
+## Untrusted input
+
+The reader can be handed a document from an unknown sender. Every such
+document ends in events or a typed error, within these limits:
+
+| Limit | Default | Set with |
+| --- | --- | --- |
+| Bytes of a token, a comment or an expanded IRI | none, always given | `Limits::token_bytes` |
+| Prefix declarations | none, always given | `Limits::prefixes` |
+| Bytes of one event | 64 MiB, or four times `token_bytes` if that is more | `with_event_bytes_limit` |
+| Operands of a class axiom | 1024 | `with_class_operand_limit` |
+| Members of a property chain | 1024 | `with_property_chain_limit` |
+| Operands of other lists and keys | 1024 | fixed |
+| Nesting and nodes of an expression, a data range or an axiom's annotations | 64 and 4096 | fixed |
+
+The event limit counts what the reader has to hold, not what was sent: a
+prefixed name counts with its namespace, so a few bytes that stand for a long
+IRI count in full. Each name, literal and nested expression counts 256 bytes
+more for the structure around it. A server that reads many documents at once
+should set a lower limit than the default.
+
+The number of events has no limit, and neither has the length of the document:
+limit the source for that. Text in an error, such as an unknown prefix, is at
+most one token. Time is proportional to the length of the document after
+expansion, also when it arrives a byte at a time.
+
+`FunctionalReader::error_position` returns the byte offset and line at which
+reading failed, whatever the reads of the source were.
+
+The futures of `next_event` and `write_event` are `Send` for a source or sink
+that is. Dropping one that was polled and is not ready loses a part of an
+event, so every later call returns `Stopped`; no wrong data follows.
+
+```rust
+use std::num::NonZeroUsize;
+
+use owl_functional_codec::{Event, FunctionalReader, Limits};
+use tokio::io::{AsyncRead, AsyncReadExt};
+
+async fn check_upload(upload: impl AsyncRead + Unpin + Send) -> Result<usize, String> {
+    let size = |bytes| NonZeroUsize::new(bytes).expect("not zero");
+    let limits = Limits { token_bytes: size(64 << 10), prefixes: 256 };
+    let mut reader = FunctionalReader::new(upload.take(100 << 20), limits)
+        .with_event_bytes_limit(size(4 << 20));
+    let mut axioms = 0;
+    loop {
+        match reader.next_event().await {
+            Ok(Some(event)) => axioms += usize::from(matches!(event, Event::Axiom(_))),
+            Ok(None) => return Ok(axioms),
+            Err(error) => {
+                return Err(match reader.error_position() {
+                    Some(position) => format!("{position}: {error}"),
+                    None => error.to_string(),
+                });
+            }
+        }
+    }
+}
+```
 
 ## Standards and conformance targets
 

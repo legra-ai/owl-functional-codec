@@ -8,19 +8,24 @@ mod class_cursor;
 mod class_expression;
 mod class_frame;
 mod data_range_arity;
+mod end_scan;
+mod event_budget;
 mod lexeme;
 mod lexer;
 mod namespace_cache;
 mod prefixes;
 mod read_ahead;
+mod read_error;
 mod word;
 mod writer;
 
 pub use buffers::ReaderBuffers;
 pub use memory_budget::reader::{MemoryBudget, MemoryBudgetError};
+pub use rdf_structural_model::DocumentPosition;
+pub use read_error::ReadError;
 pub use writer::{FunctionalWriter, WriteError, WriteLimits};
 
-use std::{fmt, io, num::NonZeroUsize};
+use std::num::NonZeroUsize;
 
 use iri_rfc3987::Iri;
 use owl_structural_model::{
@@ -30,6 +35,7 @@ use owl_structural_model::{
 };
 use tokio::io::AsyncRead;
 
+use event_budget::EventBudget;
 use lexer::{Lexer, Token};
 use prefixes::{PrefixRejection, PrefixTable};
 
@@ -86,123 +92,6 @@ pub enum Event {
     End,
 }
 
-/// A syntax, capability, resource, or source error.
-#[derive(Debug)]
-pub enum ReadError {
-    Io(io::Error),
-    Syntax(&'static str),
-    Unsupported(String),
-    TokenLimit {
-        limit: usize,
-    },
-    PrefixLimit {
-        limit: usize,
-    },
-    ClassOperandLimit {
-        limit: usize,
-    },
-    ClassExpressionLimit {
-        limit: usize,
-        dimension: &'static str,
-    },
-    IndividualOperandLimit {
-        limit: usize,
-    },
-    DataPropertyOperandLimit {
-        limit: usize,
-    },
-    DataRangeLimit {
-        limit: usize,
-        dimension: &'static str,
-    },
-    ObjectPropertyOperandLimit {
-        limit: usize,
-    },
-    PropertyChainLimit {
-        limit: usize,
-    },
-    KeyOperandLimit {
-        limit: usize,
-    },
-    AnnotationLimit {
-        limit: usize,
-        dimension: &'static str,
-    },
-    PrefixDeclaration,
-    /// A standard prefix (`owl`, `rdf`, `rdfs`, `xsd`) was declared with a
-    /// namespace other than its predefined one.
-    StandardPrefixNamespace {
-        prefix: String,
-        namespace: Iri<String>,
-    },
-    UnknownPrefix(String),
-    Stopped,
-}
-
-impl fmt::Display for ReadError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Io(error) => write!(f, "Functional-Style input failed: {error}"),
-            Self::Syntax(expected) => write!(f, "expected {expected}"),
-            Self::Unsupported(production) => {
-                write!(f, "unsupported Functional-Style construct {production:?}")
-            }
-            Self::TokenLimit { limit } => write!(f, "token exceeds {limit} bytes"),
-            Self::PrefixLimit { limit } => {
-                write!(f, "document exceeds {limit} prefix declarations")
-            }
-            Self::ClassOperandLimit { limit } => {
-                write!(f, "class axiom exceeds {limit} list operands")
-            }
-            Self::ClassExpressionLimit { limit, dimension } => {
-                write!(f, "class expression exceeds {limit} {dimension}")
-            }
-            Self::IndividualOperandLimit { limit } => {
-                write!(f, "individual list exceeds {limit} operands")
-            }
-            Self::DataPropertyOperandLimit { limit } => {
-                write!(f, "data property list exceeds {limit} operands")
-            }
-            Self::DataRangeLimit { limit, dimension } => {
-                write!(f, "data range exceeds {limit} {dimension}")
-            }
-            Self::ObjectPropertyOperandLimit { limit } => {
-                write!(f, "object property list exceeds {limit} operands")
-            }
-            Self::KeyOperandLimit { limit } => {
-                write!(f, "key exceeds {limit} property operands")
-            }
-            Self::PropertyChainLimit { limit } => {
-                write!(f, "object property chain exceeds {limit} members")
-            }
-            Self::AnnotationLimit { limit, dimension } => {
-                write!(f, "axiom annotations exceed {limit} {dimension}")
-            }
-            Self::PrefixDeclaration => {
-                f.write_str("invalid, duplicate, or reserved prefix declaration")
-            }
-            Self::StandardPrefixNamespace { prefix, namespace } => write!(
-                f,
-                "standard prefix {prefix:?} cannot be declared as {:?}",
-                namespace.as_str()
-            ),
-            Self::UnknownPrefix(prefix) => write!(f, "undeclared prefix {prefix:?}"),
-            Self::Stopped => {
-                f.write_str("reader stopped after an unsuccessful or interrupted event")
-            }
-        }
-    }
-}
-
-impl std::error::Error for ReadError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Io(error) => Some(error),
-            _ => None,
-        }
-    }
-}
-
 #[derive(PartialEq, Eq)]
 enum Stage {
     Prefixes,
@@ -225,8 +114,11 @@ pub struct FunctionalReader<R> {
     /// Open class constructors, reused across class expressions.
     class_frames: Vec<class_frame::ClassFrame>,
     blank_scope: Option<Iri<String>>,
+    /// What the event being read may still hold.
+    event_budget: EventBudget,
     stage: Stage,
     stopped: bool,
+    failed_at: Option<DocumentPosition>,
 }
 
 impl<R: AsyncRead + Unpin + Send> FunctionalReader<R> {
@@ -251,6 +143,19 @@ impl<R: AsyncRead + Unpin + Send> FunctionalReader<R> {
         self
     }
 
+    /// Set the maximum size of one event, which bounds the memory it takes.
+    ///
+    /// Every IRI, literal and blank node counts with its text after prefix
+    /// expansion, including the document scope of a blank node, and 256 bytes
+    /// for the structure around it; so does every nested class expression and
+    /// data range. The default is 64 MiB, or four times
+    /// [`Limits::token_bytes`] if that is more.
+    #[must_use]
+    pub fn with_event_bytes_limit(mut self, limit: NonZeroUsize) -> Self {
+        self.event_budget = EventBudget::new(limit.get());
+        self
+    }
+
     /// Set the application-owned document scope used for anonymous individuals.
     ///
     /// The scope is independent of the ontology IRI. Use a distinct scope
@@ -261,6 +166,24 @@ impl<R: AsyncRead + Unpin + Send> FunctionalReader<R> {
         self
     }
 
+    /// Where the document could not be read further: the byte offset and line
+    /// at which the last token that was read starts, or the end of the
+    /// document if it ended too early. An axiom or header keyword that is
+    /// unknown or out of place is reported where the keyword starts.
+    ///
+    /// `None` until reading fails, and also when that says nothing about the
+    /// document: the source failed, a read was cancelled, or the reader had
+    /// stopped already. The position does not depend on how the source
+    /// divides the document into reads.
+    pub const fn error_position(&self) -> Option<DocumentPosition> {
+        self.failed_at
+    }
+
+    /// Read the next event; `None` after [`Event::End`].
+    ///
+    /// Dropping the future once it was polled and before it is ready stops
+    /// the reader, because a part of an event may have been consumed: every
+    /// later call returns [`ReadError::Stopped`].
     pub async fn next_event(&mut self) -> Result<Option<Event>, ReadError> {
         if self.stopped {
             return Err(ReadError::Stopped);
@@ -268,13 +191,21 @@ impl<R: AsyncRead + Unpin + Send> FunctionalReader<R> {
         if self.stage == Stage::Done {
             return Ok(None);
         }
+        self.event_budget.start_event();
         if let Some(event) = self.buffered_class_axiom() {
             return Ok(Some(event));
         }
         self.stopped = true;
-        let event = self.parse_event().await?;
-        self.stopped = false;
-        Ok(Some(event))
+        match self.parse_event().await {
+            Ok(event) => {
+                self.stopped = false;
+                Ok(Some(event))
+            }
+            Err(error) => {
+                self.failed_at = error.is_in_document().then(|| self.lexer.token_position());
+                Err(error)
+            }
+        }
     }
 
     async fn parse_event(&mut self) -> Result<Event, ReadError> {
@@ -282,6 +213,7 @@ impl<R: AsyncRead + Unpin + Send> FunctionalReader<R> {
             Some(token) => token,
             None => self.required("ontology production").await?,
         };
+        self.lexer.mark_statement();
         if self.stage == Stage::Prefixes {
             let Token::Word(keyword) = token else {
                 return Err(ReadError::Syntax("Prefix or Ontology"));
@@ -290,7 +222,7 @@ impl<R: AsyncRead + Unpin + Send> FunctionalReader<R> {
             return match keyword.as_str() {
                 "Prefix" => self.prefix().await,
                 "Ontology" => self.ontology().await,
-                _ => Err(ReadError::Syntax("Prefix or Ontology")),
+                _ => Err(self.misplaced(ReadError::Syntax("Prefix or Ontology"))),
             };
         }
         match token {
@@ -322,9 +254,9 @@ impl<R: AsyncRead + Unpin + Send> FunctionalReader<R> {
                         Event::Import(self.required_iri().await?)
                     }
                     "Import" => {
-                        return Err(ReadError::Syntax(
+                        return Err(self.misplaced(ReadError::Syntax(
                             "imports before ontology annotations and axioms",
-                        ));
+                        )));
                     }
                     "Declaration" => Event::Axiom(Box::new(self.declaration().await?)),
                     "SubClassOf" => {
@@ -541,8 +473,10 @@ impl<R: AsyncRead + Unpin + Send> FunctionalReader<R> {
                         Event::Axiom(Box::new(axiom))
                     }
                     _ => {
-                        let build = property_characteristic(&keyword)
-                            .ok_or_else(|| ReadError::Unsupported(keyword.into_string()))?;
+                        let Some(build) = property_characteristic(&keyword) else {
+                            let error = ReadError::Unsupported(keyword.into_string());
+                            return Err(self.misplaced(error));
+                        };
                         Event::Axiom(Box::new(build(self.object_property_expression().await?)))
                     }
                 };
@@ -564,6 +498,13 @@ impl<R: AsyncRead + Unpin + Send> FunctionalReader<R> {
                 "import, ontology annotation, axiom, or closing parenthesis",
             )),
         }
+    }
+
+    /// An error about the keyword that starts the production being read, so
+    /// that it is reported there.
+    fn misplaced(&mut self, error: ReadError) -> ReadError {
+        self.lexer.return_to_statement();
+        error
     }
 
     async fn prefix(&mut self) -> Result<Event, ReadError> {
@@ -607,14 +548,14 @@ impl<R: AsyncRead + Unpin + Send> FunctionalReader<R> {
         let Token::FullIri(namespace) = self.required("full namespace IRI").await? else {
             return Err(ReadError::Syntax("full namespace IRI"));
         };
-        self.expect(Token::Close, "closing prefix parenthesis")
-            .await?;
         if namespace.as_str() != standard {
             return Err(ReadError::StandardPrefixNamespace {
                 prefix: name.to_owned(),
                 namespace,
             });
         }
+        self.expect(Token::Close, "closing prefix parenthesis")
+            .await?;
         Ok(Event::Prefix {
             name: name.to_owned(),
             namespace,
@@ -688,7 +629,7 @@ impl<R: AsyncRead + Unpin + Send> FunctionalReader<R> {
         self.expand_individual(token)
     }
 
-    fn expand_individual(&self, token: Token) -> Result<Individual, ReadError> {
+    fn expand_individual(&mut self, token: Token) -> Result<Individual, ReadError> {
         if let Token::Word(word) = &token
             && let Some(label) = word.strip_prefix("_:")
         {
@@ -700,6 +641,8 @@ impl<R: AsyncRead + Unpin + Send> FunctionalReader<R> {
             if scope.as_str().len() > limit {
                 return Err(ReadError::TokenLimit { limit });
             }
+            self.event_budget
+                .charge(scope.as_str().len().saturating_add(label.len()))?;
             return BlankNodeId::try_new(scope.clone(), label.to_owned())
                 .map(Individual::Anonymous)
                 .map_err(|_| ReadError::Syntax("blank node identity"));
@@ -801,6 +744,7 @@ impl<R: AsyncRead + Unpin + Send> FunctionalReader<R> {
                     _ => None,
                 };
                 if let Some(operator) = operator {
+                    self.event_budget.charge(0)?;
                     self.expect(Token::Open, "opening data range parenthesis")
                         .await?;
                     frames.push((operator, Vec::new()));
@@ -871,6 +815,7 @@ impl<R: AsyncRead + Unpin + Send> FunctionalReader<R> {
         let Token::Quoted(value) = token else {
             return Err(ReadError::Syntax("quoted string"));
         };
+        self.event_budget.charge(value.len())?;
         match self.required("literal suffix or following token").await? {
             Token::Datatype => {
                 let datatype = self.required_iri().await?;
@@ -878,6 +823,7 @@ impl<R: AsyncRead + Unpin + Send> FunctionalReader<R> {
                     .map_err(|_| ReadError::Syntax("typed literal metadata"))
             }
             Token::Language(tag) => {
+                self.event_budget.charge(tag.len())?;
                 let tag = rdf_structural_model::LanguageTag::try_new(tag)
                     .map_err(|_| ReadError::Syntax("language tag"))?;
                 Ok(OwlLiteral::language_tagged(value, tag))
@@ -972,9 +918,9 @@ impl<R: AsyncRead + Unpin + Send> FunctionalReader<R> {
         }
     }
 
-    fn expand(&self, token: Token) -> Result<Iri<String>, ReadError> {
+    fn expand(&mut self, token: Token) -> Result<Iri<String>, ReadError> {
         self.prefixes
-            .expand_token(token, self.limits.token_bytes.get())
+            .expand_token(token, self.limits.token_bytes.get(), &mut self.event_budget)
     }
 }
 

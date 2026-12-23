@@ -6,7 +6,7 @@ use tokio::io::AsyncRead;
 
 use crate::{
     AXIOM_OPERANDS, FunctionalReader, Limits, Stage, budget::MemoryPlan, class_frame::ClassFrame,
-    lexer::Lexer, prefixes::PrefixTable,
+    event_budget::EventBudget, lexer::Lexer, prefixes::PrefixTable,
 };
 
 /// The buffers of a finished, failed or abandoned reader, for reading
@@ -78,8 +78,10 @@ impl<R: AsyncRead + Unpin + Send> FunctionalReader<R> {
             lookahead: None,
             class_frames: buffers.class_frames,
             blank_scope: None,
+            event_budget: EventBudget::for_tokens(limits.token_bytes.get()),
             stage: Stage::Prefixes,
             stopped: false,
+            failed_at: None,
         }
     }
 
