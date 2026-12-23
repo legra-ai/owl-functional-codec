@@ -1,0 +1,28 @@
+Prefix(:=<urn:e:>) # a comment
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(é:=<http://example.org/é/>)
+Ontology(<urn:o> <urn:o:1>
+Import(<urn:i>)
+Annotation(Annotation(rdfs:comment _:n) rdfs:label "two
+lines, \"quoted\" \\ é"@en-GB)
+Declaration(Class(:A)) Declaration(Datatype(:D)) Declaration(ObjectProperty(:p))
+SubClassOf(:A ObjectSomeValuesFrom(:p ObjectUnionOf(:B é:C)))
+SubClassOf(Annotation(rdfs:label "x") :A
+  ObjectAllValuesFrom(ObjectInverseOf(:p) ObjectComplementOf(:B)))
+EquivalentClasses(:A ObjectIntersectionOf(:B ObjectOneOf(:i _:j)) ObjectHasSelf(:p))
+DisjointClasses(:A ObjectHasValue(:p _:j) ObjectMinCardinality(2 :p) ObjectMaxCardinality(3 :p :B))
+DisjointUnion(:A :B ObjectExactCardinality(1 :p))
+SubClassOf(:A DataSomeValuesFrom(:d :e :D))
+SubClassOf(:A DataAllValuesFrom(:d DataUnionOf(xsd:integer DataComplementOf(:D))))
+SubClassOf(:A DataMinCardinality(1 :d DataOneOf("1"^^xsd:integer "b"@nl)))
+SubClassOf(DataHasValue(:d "v") DataMaxCardinality(4 :d))
+SubObjectPropertyOf(ObjectPropertyChain(:p ObjectInverseOf(:q)) :r)
+EquivalentObjectProperties(:p :q) InverseObjectProperties(:p :q)
+ObjectPropertyDomain(:p :A) TransitiveObjectProperty(:p)
+DataPropertyRange(:d DatatypeRestriction(xsd:integer xsd:minInclusive "1"^^xsd:integer))
+DatatypeDefinition(:D DataIntersectionOf(:E :F)) DisjointDataProperties(:d :e)
+SameIndividual(:i _:j) ClassAssertion(:A :i) NegativeObjectPropertyAssertion(:p :i :j)
+DataPropertyAssertion(:d :i "4"^^xsd:integer) HasKey(:A (:p) (:d))
+AnnotationAssertion(rdfs:comment :A "c") SubAnnotationPropertyOf(:m :n)
+)
+# the end

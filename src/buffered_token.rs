@@ -10,8 +10,12 @@ use crate::{
 
 /// The outcome of lexing the start of a buffered chunk without awaiting.
 pub(crate) enum BufferedToken {
-    /// A token and the bytes it spans, leading whitespace included.
-    Complete { token: Token, consumed: usize },
+    /// A token, the whitespace before it, and the bytes both span.
+    Complete {
+        token: Token,
+        skipped: usize,
+        consumed: usize,
+    },
     /// A comment and the bytes it spans, leading whitespace included.
     Comment { consumed: usize },
     /// Only whitespace was skipped: the next token crosses the end of the
@@ -30,6 +34,7 @@ impl BufferedToken {
             Some((lexeme, length)) => match Token::of(lexeme) {
                 Some(token) => Self::Complete {
                     token,
+                    skipped,
                     consumed: skipped + length,
                 },
                 None => Self::Comment {

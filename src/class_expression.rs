@@ -56,6 +56,7 @@ impl<R: AsyncRead + Unpin + Send> FunctionalReader<R> {
                     match self.class_head(token, &mut nodes, frames.len() + 1).await? {
                         ClassHead::Complete(expression) => expression,
                         ClassHead::Frame(frame) => {
+                            self.event_budget.charge(0)?;
                             frames.push(frame);
                             token = match self.ready_token() {
                                 Some(token) => token,
@@ -219,15 +220,19 @@ impl<R: AsyncRead + Unpin + Send> FunctionalReader<R> {
                 let mut properties = Vec::new();
                 let mut token = self.required("data property or range").await?;
                 while is_iri_token(&token) {
+                    // Expanded before the next token is read, so that an
+                    // error is reported at this one.
+                    let iri = self.expand(token)?;
                     let next = self
                         .required("data property, range, or closing parenthesis")
                         .await?;
                     if next == Token::Close {
                         self.lookahead = Some(next);
+                        token = Token::FullIri(iri);
                         break;
                     }
                     reserve_class_node(nodes)?;
-                    properties.push(self.expand(token)?);
+                    properties.push(iri);
                     token = next;
                 }
                 if properties.is_empty() {
@@ -303,6 +308,7 @@ impl<R: AsyncRead + Unpin + Send> FunctionalReader<R> {
         let Token::Word(value) = self.required("nonnegative cardinality").await? else {
             return Err(ReadError::Syntax("nonnegative cardinality"));
         };
+        self.event_budget.charge(value.len())?;
         Cardinality::try_new(value.into_string())
             .map_err(|_| ReadError::Syntax("nonnegative cardinality"))
     }

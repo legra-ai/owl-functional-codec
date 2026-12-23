@@ -16,7 +16,7 @@ iri-namespace = "0.2.32"
 iri-rfc3987 = "0.3.23"
 memory-budget = { version = "0.1.35", default-features = false }
 owl-structural-model = "2.3.34"
-rdf-structural-model = "0.7.32"
+rdf-structural-model = "0.7.37"
 rdf-winnow = "0.1.6"
 tokio = { version = "1", features = ["io-util"] }
 winnow = "1"
