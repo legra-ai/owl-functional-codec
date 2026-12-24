@@ -12,7 +12,7 @@ categories = ["parser-implementations", "encoding"]
 include = ["/src", "/tests", "/Cargo.toml", "/Cargo.lock", "/README.md", "/LICENSE"]
 
 [dependencies]
-iri-namespace = "0.2.32"
+iri-namespace = "0.2.39"
 iri-rfc3987 = "0.3.23"
 memory-budget = { version = "0.1.35", default-features = false }
 owl-structural-model = "2.3.34"
