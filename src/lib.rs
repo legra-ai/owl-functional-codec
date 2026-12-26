@@ -222,6 +222,9 @@ impl<R: AsyncRead + Unpin + Send> FunctionalReader<R> {
     /// Give the comments of `event`, which was just read, their place.
     #[inline]
     fn end_event(&mut self, event: &Event) {
+        if !self.lexer.comments().is_capturing() {
+            return;
+        }
         let role = match event {
             Event::Prefix { .. } => EventRole::Prefix,
             Event::End => EventRole::End,
