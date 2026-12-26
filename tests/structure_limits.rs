@@ -98,9 +98,13 @@ async fn defaults_take_the_lists_of_large_ontologies() {
             (0..5000).map(|_| nested_annotation(1)).collect(),
         )),
     ] {
-        let text = write(axiom.clone(), StructureLimits::new()).await.unwrap();
-        let event = read(&text, StructureLimits::new()).await.unwrap();
-        assert!(event == Some(Event::Axiom(Box::new(axiom))));
+        let text = write(axiom, StructureLimits::new()).await.unwrap();
+        let Some(Event::Axiom(seen)) = read(&text, StructureLimits::new()).await.unwrap() else {
+            panic!("an axiom");
+        };
+        // The text has the operands in their order. Comparing two sets of
+        // operands takes time in proportion to the square of their size.
+        assert!(write(*seen, StructureLimits::new()).await.unwrap() == text);
     }
 }
 
