@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use iri_namespace::{Abbreviation, NameSyntax, PrefixLabel, PrefixMap, RedeclarationPolicy};
+use iri_namespace::{NameSyntax, PrefixLabel, PrefixMap, RedeclarationPolicy};
 use iri_rfc3987::Iri;
 
 use crate::{ReadError, event_budget::EventBudget, lexer::Token, word::Word};
@@ -19,7 +19,7 @@ const STANDARD: [(&str, &str); 4] = [
 
 /// The syntax whose prefix and local-name grammar this codec follows
 /// (SPARQL 1.0 `PN_PREFIX` and `PN_LOCAL`, no escapes).
-const SYNTAX: NameSyntax = NameSyntax::OwlFunctional;
+pub(crate) const SYNTAX: NameSyntax = NameSyntax::OwlFunctional;
 
 /// Why a prefix declaration was refused.
 #[derive(Debug, PartialEq, Eq)]
@@ -60,9 +60,6 @@ pub(crate) struct PrefixTable {
 }
 
 impl PrefixTable {
-    /// The syntax the table abbreviates and expands names in.
-    pub(crate) const SYNTAX: NameSyntax = SYNTAX;
-
     /// The most declarations [`Self::into_standard`] removes: each removal
     /// costs time in proportion to the bindings left.
     const MAX_FORGOTTEN: usize = 16;
@@ -74,9 +71,7 @@ impl PrefixTable {
     /// and no other prefix may be declared until [`Self::set_limit`].
     pub(crate) fn with_standard() -> Self {
         let mut table = Self::empty(0);
-        for (label, namespace) in STANDARD {
-            let label = PrefixLabel::try_new(label.to_owned()).expect("standard prefix label");
-            let namespace = Iri::parse_owned(namespace.to_owned()).expect("standard namespace");
+        for (label, namespace) in Self::standard() {
             table.insert(label, namespace);
         }
         table
@@ -101,14 +96,6 @@ impl PrefixTable {
         Some(self)
     }
 
-    /// The writer's table: the standard prefixes abbreviate without a
-    /// declaration, and the document may declare `limit` others.
-    pub(crate) fn for_writing(limit: usize) -> Self {
-        let mut table = Self::with_standard();
-        table.set_limit(limit);
-        table
-    }
-
     fn empty(limit: usize) -> Self {
         Self {
             map: PrefixMap::new(RedeclarationPolicy::Reject),
@@ -119,16 +106,36 @@ impl PrefixTable {
         }
     }
 
+    /// The standard prefixes and their namespaces.
+    pub(crate) fn standard() -> impl Iterator<Item = (PrefixLabel<String>, Iri<String>)> {
+        STANDARD.into_iter().map(|(label, namespace)| {
+            (
+                PrefixLabel::try_new(label.to_owned()).expect("standard prefix label"),
+                Iri::parse_owned(namespace.to_owned()).expect("standard namespace"),
+            )
+        })
+    }
+
     /// Check that `name` may be declared next.
     pub(crate) fn admit(&self, name: &str) -> Result<PrefixLabel<String>, PrefixRejection> {
+        Self::admit_to(&self.map, name, self.declared == self.limit)
+    }
+
+    /// Check that `name` may be declared in `map`, which takes no more
+    /// declarations when it is `full`.
+    pub(crate) fn admit_to(
+        map: &PrefixMap,
+        name: &str,
+        full: bool,
+    ) -> Result<PrefixLabel<String>, PrefixRejection> {
         let label = PrefixLabel::try_new(name.to_owned())
             .ok()
             .filter(|label| SYNTAX.accepts_prefix(label))
             .ok_or(PrefixRejection::Declaration)?;
-        if Self::is_standard(name) || self.map.get(name).is_some() {
+        if Self::is_standard(name) || map.get(name).is_some() {
             return Err(PrefixRejection::Declaration);
         }
-        if self.declared == self.limit {
+        if full {
             return Err(PrefixRejection::Limit);
         }
         Ok(label)
@@ -233,30 +240,6 @@ impl PrefixTable {
             .iter()
             .rev()
             .find(|binding| binding.labels(prefix))
-    }
-
-    /// Abbreviate `iri` with the longest bound namespace: a prefixed name
-    /// when the local part is a SPARQL 1.0 `PN_LOCAL`, else the full IRI.
-    pub(crate) fn abbreviate<'a>(&'a self, iri: &'a str) -> Abbreviation<'a> {
-        self.map.abbreviate_str(iri, SYNTAX)
-    }
-
-    /// Whether `local` is written as itself in a prefixed name: SPARQL 1.0
-    /// `PN_LOCAL` has no escapes, so a valid local name is its own lexical
-    /// form.
-    pub(crate) fn writes_local_verbatim(local: &str) -> bool {
-        SYNTAX
-            .local_grammar()
-            .and_then(|grammar| grammar.escape(local).ok())
-            .is_some_and(|escaped| escaped.as_str() == local)
-    }
-
-    /// Whether a declared namespace strictly extends `namespace`.
-    pub(crate) fn extends(&self, namespace: &str) -> bool {
-        self.map.iter().any(|binding| {
-            let other = binding.namespace().as_str();
-            other.len() > namespace.len() && other.starts_with(namespace)
-        })
     }
 
     /// The namespace OWL 2 predefines for `name`, if it is a standard prefix.
