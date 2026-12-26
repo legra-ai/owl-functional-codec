@@ -74,6 +74,6 @@ async fn negative_assertion_literal_suffixes_survive_round_trip() {
         writer.write_event(&event).await.unwrap();
     }
     let output = String::from_utf8(writer.into_inner()).unwrap();
-    assert!(output.contains(r#""0042"^^<http://www.w3.org/2001/XMLSchema#integer>"#));
+    assert!(output.contains(r#""0042"^^xsd:integer"#));
     assert!(output.contains(r#""bonjour"@fr-CA"#));
 }

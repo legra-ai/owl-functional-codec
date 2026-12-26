@@ -53,9 +53,10 @@ subjects and IRI, literal, or scoped anonymous values.
 
 `FunctionalWriter` accepts the same events and writes each IRI as an
 abbreviated IRI with the longest declared prefix whose local part is a
-SPARQL 1.0 `PN_LOCAL`, or as a full `<IRI>` otherwise. It never abbreviates
-with the undeclared standard prefixes. Prefix declaration, expansion and
-abbreviation use the `PrefixMap` of
+SPARQL 1.0 `PN_LOCAL`, or as a full `<IRI>` otherwise. The standard prefixes
+`rdf`, `rdfs`, `owl` and `xsd` need no declaration: OWL 2 predefines them, and
+a document must not declare them. The writer refuses such a declaration.
+Prefix declaration, expansion and abbreviation use the `PrefixMap` of
 [`iri-namespace`](https://crates.io/crates/iri-namespace) with
 `NameSyntax::OwlFunctional`. The writer writes
 all six declaration forms and the reader's class and property axioms, preserving

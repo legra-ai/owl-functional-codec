@@ -43,7 +43,7 @@ async fn data_property_axioms_round_trip() {
     }
     writer.write_event(&Event::End).await.unwrap();
     let output = writer.into_inner();
-    assert_eq!(output, b"Ontology(\nDataPropertyDomain(<urn:p> <urn:C>)\nDataPropertyRange(<urn:p> <http://www.w3.org/2001/XMLSchema#string>)\nFunctionalDataProperty(<urn:p>)\nSubDataPropertyOf(<urn:p> <urn:q>)\nEquivalentDataProperties(<urn:q> <urn:p> <urn:q>)\nDisjointDataProperties(<urn:p> <urn:q>)\n)\n");
+    assert_eq!(output, b"Ontology(\nDataPropertyDomain(<urn:p> <urn:C>)\nDataPropertyRange(<urn:p> xsd:string)\nFunctionalDataProperty(<urn:p>)\nSubDataPropertyOf(<urn:p> <urn:q>)\nEquivalentDataProperties(<urn:q> <urn:p> <urn:q>)\nDisjointDataProperties(<urn:p> <urn:q>)\n)\n");
     let mut reader = FunctionalReader::new(
         output.as_slice(),
         Limits {
@@ -351,10 +351,8 @@ async fn literal_enumeration_and_facets_preserve_exact_shared_values() {
     writer.write_event(&Event::End).await.unwrap();
     let output = writer.into_inner();
     let text = str::from_utf8(&output).unwrap();
-    assert!(text.contains(
-        r#"DataOneOf(" x " "01"^^<http://www.w3.org/2001/XMLSchema#integer> "salut"@fr " x ")"#
-    ));
-    assert!(text.contains(r#"DatatypeRestriction(<http://www.w3.org/2001/XMLSchema#integer> <http://www.w3.org/2001/XMLSchema#minInclusive> "01"^^<http://www.w3.org/2001/XMLSchema#integer> <http://www.w3.org/2001/XMLSchema#maxExclusive> "09"^^<http://www.w3.org/2001/XMLSchema#integer>)"#));
+    assert!(text.contains(r#"DataOneOf(" x " "01"^^xsd:integer "salut"@fr " x ")"#));
+    assert!(text.contains(r#"DatatypeRestriction(xsd:integer xsd:minInclusive "01"^^xsd:integer xsd:maxExclusive "09"^^xsd:integer)"#));
     let mut reader = FunctionalReader::new(output.as_slice(), limits);
     assert!(matches!(
         reader.next_event().await.unwrap(),

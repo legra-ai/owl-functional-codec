@@ -106,7 +106,7 @@ impl<W: AsyncWrite + Unpin> FunctionalWriter<W> {
             limits,
             structure: StructureLimits::new(),
             stage: Stage::Prefixes,
-            prefixes: PrefixTable::empty(limits.prefixes),
+            prefixes: PrefixTable::for_writing(limits.prefixes),
             namespaces: NamespaceCache::default(),
             buffer: Vec::new(),
             blank_scope: None,
