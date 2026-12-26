@@ -109,7 +109,7 @@ impl<W: AsyncWrite + Unpin> FunctionalWriter<W> {
             class_operand_limit: AXIOM_OPERANDS,
             property_chain_limit: AXIOM_OPERANDS,
             stage: Stage::Prefixes,
-            prefixes: PrefixTable::empty(limits.prefixes),
+            prefixes: PrefixTable::for_writing(limits.prefixes),
             namespaces: NamespaceCache::default(),
             buffer: Vec::new(),
             blank_scope: None,

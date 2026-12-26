@@ -75,7 +75,7 @@ async fn writer_falls_back_to_full_iris_when_no_prefixed_name_is_valid() {
         // Not a SPARQL 1.0 PN_LOCAL: '/', trailing '.', '%' escapes, empty local.
         sub_class("http://example.org/a/b", "http://example.org/end."),
         sub_class("http://example.org/%41", "http://example.org/"),
-        // No declared namespace; standard prefixes are not used for writing.
+        // No declared namespace for the first; the second is predefined.
         sub_class("urn:x:C", "http://www.w3.org/2002/07/owl#Thing"),
         Event::End,
     ];
@@ -85,8 +85,60 @@ async fn writer_falls_back_to_full_iris_when_no_prefixed_name_is_valid() {
         "Prefix(ex:=<http://example.org/>)\nOntology(\n\
          SubClassOf(<http://example.org/a/b> <http://example.org/end.>)\n\
          SubClassOf(<http://example.org/%41> <http://example.org/>)\n\
-         SubClassOf(<urn:x:C> <http://www.w3.org/2002/07/owl#Thing>)\n)\n"
+         SubClassOf(<urn:x:C> owl:Thing)\n)\n"
     );
+    assert_eq!(read(&text).await.unwrap(), events);
+}
+
+/// OWL 2 Structural Specification §3.7: a document can use the four standard
+/// prefixes, and must not declare them.
+#[tokio::test]
+async fn writer_uses_the_standard_prefixes_without_declaring_them() {
+    let events = vec![
+        Event::Ontology(OntologyId::anonymous()),
+        sub_class("urn:x:C", "http://www.w3.org/2002/07/owl#Thing"),
+        sub_class(
+            "http://www.w3.org/2000/01/rdf-schema#Resource",
+            "http://www.w3.org/1999/02/22-rdf-syntax-ns#List",
+        ),
+        sub_class("urn:x:D", "http://www.w3.org/2001/XMLSchema#string"),
+        Event::End,
+    ];
+    let text = write(&events).await;
+    assert_eq!(
+        text,
+        "Ontology(\nSubClassOf(<urn:x:C> owl:Thing)\n\
+         SubClassOf(rdfs:Resource rdf:List)\nSubClassOf(<urn:x:D> xsd:string)\n)\n"
+    );
+    assert_eq!(read(&text).await.unwrap(), events);
+}
+
+#[tokio::test]
+async fn standard_prefixes_do_not_count_against_the_prefix_limit() {
+    let mut events: Vec<_> = (0..4)
+        .map(|index| prefix(&format!("p{index}"), &format!("urn:p{index}:")))
+        .collect();
+    events.push(Event::Ontology(OntologyId::anonymous()));
+    events.push(sub_class("urn:p3:C", "http://www.w3.org/2002/07/owl#Thing"));
+    events.push(Event::End);
+    let text = write(&events).await;
+    assert!(text.contains("SubClassOf(p3:C owl:Thing)"), "{text}");
+    assert_eq!(read(&text).await.unwrap(), events);
+}
+
+#[tokio::test]
+async fn a_longer_declared_namespace_wins_over_a_standard_prefix() {
+    let events = vec![
+        prefix("thing", "http://www.w3.org/2002/07/owl#Th"),
+        Event::Ontology(OntologyId::anonymous()),
+        sub_class(
+            "http://www.w3.org/2002/07/owl#Nothing",
+            "http://www.w3.org/2002/07/owl#Thing",
+        ),
+        Event::End,
+    ];
+    let text = write(&events).await;
+    assert!(text.contains("SubClassOf(owl:Nothing thing:ing)"), "{text}");
     assert_eq!(read(&text).await.unwrap(), events);
 }
 

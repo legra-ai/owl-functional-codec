@@ -101,8 +101,15 @@ impl PrefixTable {
         Some(self)
     }
 
-    /// The writer's table: only prefixes the document declares abbreviate.
-    pub(crate) fn empty(limit: usize) -> Self {
+    /// The writer's table: the standard prefixes abbreviate without a
+    /// declaration, and the document may declare `limit` others.
+    pub(crate) fn for_writing(limit: usize) -> Self {
+        let mut table = Self::with_standard();
+        table.set_limit(limit);
+        table
+    }
+
+    fn empty(limit: usize) -> Self {
         Self {
             map: PrefixMap::new(RedeclarationPolicy::Reject),
             bindings: Vec::new(),
@@ -228,7 +235,7 @@ impl PrefixTable {
             .find(|binding| binding.labels(prefix))
     }
 
-    /// Abbreviate `iri` with the longest declared namespace: a prefixed name
+    /// Abbreviate `iri` with the longest bound namespace: a prefixed name
     /// when the local part is a SPARQL 1.0 `PN_LOCAL`, else the full IRI.
     pub(crate) fn abbreviate<'a>(&'a self, iri: &'a str) -> Abbreviation<'a> {
         self.map.abbreviate_str(iri, SYNTAX)
