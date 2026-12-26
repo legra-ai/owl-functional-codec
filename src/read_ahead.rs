@@ -31,6 +31,9 @@ pub(crate) struct ReadAhead<R> {
     /// The document position of the buffer's first byte. Lines are counted
     /// only over text that leaves the buffer.
     front: DocumentPosition,
+    /// The place of the last comment in the buffer, or `front`, from which
+    /// the next one is counted.
+    counted: (usize, DocumentPosition),
     /// Where the last token starts.
     token: TokenStart,
     /// Where the production being read starts.
@@ -52,6 +55,7 @@ impl<R> ReadAhead<R> {
             start: 0,
             begun: false,
             front: DocumentPosition::START,
+            counted: (0, DocumentPosition::START),
             token: TokenStart::Buffered(0),
             statement: TokenStart::Buffered(0),
             capacity: plan.first_input(),
@@ -92,6 +96,21 @@ impl<R> ReadAhead<R> {
         self.position(self.token)
     }
 
+    /// The document position of the comment that [`Self::mark_token`]
+    /// recorded, for comments in the order of the document: the bytes
+    /// before it are counted once for all of them.
+    pub(crate) fn comment_position(&mut self) -> DocumentPosition {
+        match self.token {
+            TokenStart::Buffered(index) => {
+                let (from, position) = self.counted;
+                let position = position.after(&self.bytes[from..index]);
+                self.counted = (index, position);
+                position
+            }
+            TokenStart::Passed(position) => position,
+        }
+    }
+
     pub(crate) fn mark_statement(&mut self) {
         self.statement = self.token;
     }
@@ -113,6 +132,7 @@ impl<R> ReadAhead<R> {
         self.token = TokenStart::Passed(self.position(self.token));
         self.statement = TokenStart::Passed(self.position(self.statement));
         self.front = self.front.after(&self.bytes);
+        self.counted = (0, self.front);
         self.bytes.clear();
         self.start = 0;
         // A larger buffer left by an earlier document is used in full,

@@ -152,6 +152,49 @@ time for a document of 0.7 KB and 2 % at 0.7 to 6 KB. Through `tokio::fs`
 opening and reading the file hides it (1 %). There, reading a file known to be small with
 one `tokio::fs::read` and parsing it from memory takes a third less time.
 
+## Comments
+
+Comments are not part of an ontology. `FunctionalReader::comments` tells how
+many the reader has passed and where the first one is, so that a program can
+warn before it writes a document without them.
+
+`FunctionalReader::with_comments` keeps them, and `take_comments` hands over
+each one with its `CommentPlace`: at the top of the document, above an event,
+within it, beside it at the end of its line, or below everything. Events have
+numbers, so a comment can go along when a program changes the order of the
+axioms. `Comment::is_detached` tells whether an empty line follows. An event
+is still returned as soon as its last byte has arrived, so a comment beside it
+comes with the next event.
+
+```rust
+use std::num::NonZeroUsize;
+
+use owl_functional_codec::{CommentPlace, EventNumber, FunctionalReader, Limits, ReadError};
+
+async fn comments() -> Result<(), ReadError> {
+    let document = "Ontology(<urn:o>\n# People.\nDeclaration(Class(<urn:Person>)) # new\n)";
+    let size = |bytes| NonZeroUsize::new(bytes).expect("not zero");
+    let limits = Limits { token_bytes: size(64 << 10), prefixes: 256 };
+    let mut reader =
+        FunctionalReader::new(document.as_bytes(), limits).with_comments(size(1 << 20));
+    let mut places = Vec::new();
+    while reader.next_event().await?.is_some() {
+        for (place, comment) in reader.take_comments() {
+            places.push((place, comment.text().to_owned()));
+        }
+    }
+    let person = EventNumber::new(1);
+    assert_eq!(
+        places,
+        [
+            (CommentPlace::Above(person), " People.".to_owned()),
+            (CommentPlace::Beside(person), " new".to_owned()),
+        ]
+    );
+    Ok(())
+}
+```
+
 ## Untrusted input
 
 The reader can be handed a document from an unknown sender. Every such
@@ -161,6 +204,7 @@ document ends in events or a typed error, within these limits:
 | --- | --- | --- |
 | Bytes of a token, a comment or an expanded IRI | none, always given | `Limits::token_bytes` |
 | Prefix declarations | none, always given | `Limits::prefixes` |
+| Bytes of comments that are held | nothing is held, or as given | `with_comments` |
 | Bytes of one event | 64 MiB, or four times `token_bytes` if that is more | `with_event_bytes_limit` |
 | Operands of a class axiom | 1,048,576 | `StructureLimits::with_class_operands` |
 | Members of a property chain | 1,048,576 | `StructureLimits::with_chain_members` |
