@@ -104,6 +104,9 @@ enum Stage {
 /// A UTF-8 Functional-Style document reader with bounded read-ahead,
 /// tokens, and a bounded prefix table. Cancelling an in-flight call stops
 /// the reader because the call may have consumed part of a production.
+///
+/// One byte order mark at the very start of the source is skipped. It counts
+/// in positions, which are those in the source.
 pub struct FunctionalReader<R> {
     lexer: Lexer<R>,
     limits: Limits,
