@@ -51,6 +51,12 @@ pub enum ReadError {
     EventLimit {
         limit: usize,
     },
+    /// The comments that are held take more bytes than
+    /// [`FunctionalReader::with_comments`](crate::FunctionalReader::with_comments)
+    /// allows.
+    CommentLimit {
+        limit: usize,
+    },
     PrefixDeclaration,
     /// A standard prefix (`owl`, `rdf`, `rdfs`, `xsd`) was declared with a
     /// namespace other than its predefined one.
@@ -102,6 +108,9 @@ impl fmt::Display for ReadError {
                 write!(f, "axiom annotations exceed {limit} {dimension}")
             }
             Self::EventLimit { limit } => write!(f, "event exceeds {limit} bytes"),
+            Self::CommentLimit { limit } => {
+                write!(f, "comments that are held exceed {limit} bytes")
+            }
             Self::PrefixDeclaration => {
                 f.write_str("invalid, duplicate, or reserved prefix declaration")
             }

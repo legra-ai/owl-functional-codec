@@ -16,8 +16,8 @@ pub(crate) enum BufferedToken {
         skipped: usize,
         consumed: usize,
     },
-    /// A comment and the bytes it spans, leading whitespace included.
-    Comment { consumed: usize },
+    /// A comment, the whitespace before it, and the bytes both span.
+    Comment { skipped: usize, consumed: usize },
     /// Only whitespace was skipped: the next token crosses the end of the
     /// chunk, is over the token limit, or is an error, all of which the
     /// awaiting lexer reports.
@@ -38,6 +38,7 @@ impl BufferedToken {
                     consumed: skipped + length,
                 },
                 None => Self::Comment {
+                    skipped,
                     consumed: skipped + length,
                 },
             },

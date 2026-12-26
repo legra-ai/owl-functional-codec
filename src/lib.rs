@@ -7,6 +7,9 @@ mod buffers;
 mod class_cursor;
 mod class_expression;
 mod class_frame;
+mod comment;
+mod comment_track;
+mod commented;
 mod data_range_arity;
 mod end_scan;
 mod event_budget;
@@ -20,6 +23,7 @@ mod word;
 mod writer;
 
 pub use buffers::ReaderBuffers;
+pub use comment::{Comment, CommentPlace, Comments, EventNumber};
 pub use memory_budget::reader::{MemoryBudget, MemoryBudgetError};
 pub use rdf_structural_model::DocumentPosition;
 pub use read_error::ReadError;
@@ -195,13 +199,18 @@ impl<R: AsyncRead + Unpin + Send> FunctionalReader<R> {
             return Ok(None);
         }
         self.event_budget.start_event();
+        let first = self.next_token();
         if let Some(event) = self.buffered_class_axiom() {
+            let end = self.next_token();
+            self.lexer.comments_mut().event(&event, first, end);
             return Ok(Some(event));
         }
         self.stopped = true;
         match self.parse_event().await {
             Ok(event) => {
                 self.stopped = false;
+                let end = self.next_token();
+                self.lexer.comments_mut().event(&event, first, end);
                 Ok(Some(event))
             }
             Err(error) => {
@@ -209,6 +218,11 @@ impl<R: AsyncRead + Unpin + Send> FunctionalReader<R> {
                 Err(error)
             }
         }
+    }
+
+    /// The number of the token that the next event starts with.
+    fn next_token(&self) -> u64 {
+        self.lexer.comments().next_token(self.lookahead.is_some())
     }
 
     async fn parse_event(&mut self) -> Result<Event, ReadError> {
