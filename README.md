@@ -195,6 +195,16 @@ async fn comments() -> Result<(), ReadError> {
 }
 ```
 
+`FunctionalWriter::write_commented` writes an event with the comments above and
+beside it, and `write_comments` those of the document, before its first event
+and after its last. They come back with the same text and place. Only a comment
+within an event goes above it, because the place does not tell at which operand
+it stood.
+
+A comment ends with its line in this syntax, so one of several lines becomes as
+many comments, and only one of a single line has room beside an event. The
+others go above it.
+
 ## Untrusted input
 
 The reader can be handed a document from an unknown sender. Every such

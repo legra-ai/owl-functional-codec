@@ -23,7 +23,7 @@ mod writer;
 
 pub use buffers::ReaderBuffers;
 pub use memory_budget::reader::{MemoryBudget, MemoryBudgetError};
-pub use owl_structural_model::{Comment, CommentPlace, EventNumber, Occurrences};
+pub use owl_structural_model::{Comment, CommentPlace, EventComments, EventNumber, Occurrences};
 pub use rdf_structural_model::DocumentPosition;
 pub use read_error::ReadError;
 pub use structure_limits::StructureLimits;

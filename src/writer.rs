@@ -4,8 +4,8 @@ use iri_namespace::IriPlace;
 use iri_rfc3987::Iri;
 use owl_structural_model::{
     Annotation, AnnotationSubject, AnnotationValue, Axiom, BlankNodeId, BuiltInEntity,
-    ClassExpression, DataRange, EntityKind, Individual, ObjectPropertyExpression, OwlLiteral,
-    SubObjectPropertyExpression,
+    ClassExpression, DataRange, EntityKind, EventComments, Individual, ObjectPropertyExpression,
+    OwlLiteral, SubObjectPropertyExpression,
 };
 use rdf_winnow::is_blank_node_label;
 use tokio::io::{AsyncWrite, AsyncWriteExt};
@@ -13,6 +13,8 @@ use tokio::io::{AsyncWrite, AsyncWriteExt};
 use crate::{
     Event, Stage, StructureLimits, prefixes::PrefixRejection, write_prefixes::WritePrefixes,
 };
+
+mod comments;
 
 /// Limits on one UTF-8 event and the prefix names retained before the header.
 #[derive(Clone, Copy, Debug)]
@@ -94,6 +96,8 @@ pub struct FunctionalWriter<W> {
     /// One event's encoding, reused so each event does not regrow a buffer.
     buffer: Vec<u8>,
     blank_scope: Option<Iri<String>>,
+    /// Comments of the document came last, without an empty line after them.
+    needs_space: bool,
     stopped: bool,
 }
 
@@ -107,6 +111,7 @@ impl<W: AsyncWrite + Unpin> FunctionalWriter<W> {
             prefixes: WritePrefixes::new(limits.prefixes),
             buffer: Vec::new(),
             blank_scope: None,
+            needs_space: false,
             stopped: false,
         }
     }
@@ -138,6 +143,23 @@ impl<W: AsyncWrite + Unpin> FunctionalWriter<W> {
     /// sink. Validation errors leave the writer and sink ready for another
     /// event at the current position.
     pub async fn write_event(&mut self, event: &Event) -> Result<(), WriteError> {
+        self.write_commented(event, EventComments::default()).await
+    }
+
+    /// Write one event with the comments above and beside it. The event
+    /// limit is for all of them together, and if the event is refused, no
+    /// comment is written.
+    ///
+    /// A comment ends with its line in this syntax. So one of several lines
+    /// becomes as many comments, and of those beside the event only the
+    /// first stays there, if it is a single line. The others go above it. An
+    /// empty line follows a comment that is
+    /// [detached](owl_structural_model::Comment::is_detached).
+    pub async fn write_commented(
+        &mut self,
+        event: &Event,
+        comments: EventComments<'_>,
+    ) -> Result<(), WriteError> {
         if self.stopped {
             return Err(WriteError::Stopped);
         }
@@ -151,6 +173,10 @@ impl<W: AsyncWrite + Unpin> FunctionalWriter<W> {
             blank_scope: self.blank_scope.clone(),
             prefixes: &mut self.prefixes,
         };
+        let needs_space = self.needs_space && matches!(event, Event::Ontology(_));
+        if needs_space || !comments.is_empty() {
+            output.comments_above(comments, needs_space)?;
+        }
         let mut declared = None;
         let next = match (&self.stage, event) {
             (Stage::Prefixes, Event::Prefix { name, namespace }) => {
@@ -205,6 +231,7 @@ impl<W: AsyncWrite + Unpin> FunctionalWriter<W> {
             }
             _ => return Err(WriteError::Order),
         };
+        output.comment_beside(comments)?;
         self.stopped = true;
         self.sink
             .write_all(&output.bytes)
@@ -219,6 +246,7 @@ impl<W: AsyncWrite + Unpin> FunctionalWriter<W> {
             self.prefixes.bind(label, namespace);
         }
         self.stage = next;
+        self.needs_space = false;
         self.stopped = false;
         Ok(())
     }
