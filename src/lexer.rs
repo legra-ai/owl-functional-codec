@@ -1,6 +1,7 @@
 use std::{future::Future, pin::Pin};
 
 use iri_rfc3987::Iri;
+use owl_structural_model::CommentTrack;
 use rdf_structural_model::DocumentPosition;
 use rdf_winnow::Input;
 use tokio::io::AsyncRead;
@@ -12,7 +13,6 @@ use crate::{
     budget::MemoryPlan,
     buffered_token::BufferedToken,
     buffers::ReaderBuffers,
-    comment_track::CommentTrack,
     end_scan::EndScan,
     lexeme::{LexFailure, Lexeme},
     read_ahead::ReadAhead,
@@ -127,6 +127,11 @@ impl<R: AsyncRead + Unpin + Send> Lexer<R> {
         self.source.return_to_statement();
     }
 
+    /// The text of a lexed comment, without the `#`.
+    fn comment_text(comment: &[u8]) -> &str {
+        str::from_utf8(&comment[1..]).expect("a comment is lexed as UTF-8")
+    }
+
     /// Skip whitespace a buffered chunk at a time; whether a byte follows.
     async fn skip_whitespace(&mut self) -> Result<bool, ReadError> {
         loop {
@@ -165,10 +170,10 @@ impl<R: AsyncRead + Unpin + Send> Lexer<R> {
                     self.comments.space(&buffer[..skipped]);
                     self.source.mark_token(skipped);
                     let position = self.source.comment_position();
-                    let text = &self.source.buffer()[skipped..consumed];
-                    self.comments.comment(text, position);
+                    let comment = &self.source.buffer()[skipped..consumed];
+                    self.comments.comment(Self::comment_text(comment), position);
                     self.source.consume(consumed);
-                    if self.comments.check().is_err() {
+                    if self.comments.exceeded().is_some() {
                         return None;
                     }
                 }
@@ -230,7 +235,10 @@ impl<R: AsyncRead + Unpin + Send> Lexer<R> {
             if let Some(token) = self.buffered() {
                 return Ok(Some(token));
             }
-            self.comments.check()?;
+            if let Some(limit) = self.comments.exceeded() {
+                let limit = limit.get();
+                return Err(ReadError::CommentLimit { limit });
+            }
             let more = self.skip_whitespace().await?;
             self.source.mark_token(0);
             if !more {
@@ -262,8 +270,8 @@ impl<R: AsyncRead + Unpin + Send> Lexer<R> {
             Ok((token, used)) => {
                 if token.is_none() {
                     let position = self.source.comment_position();
-                    let text = &self.source.buffer()[..used];
-                    self.comments.comment(text, position);
+                    let comment = &self.source.buffer()[..used];
+                    self.comments.comment(Self::comment_text(comment), position);
                 }
                 self.source.consume(used);
                 return Ok(token);
@@ -293,7 +301,8 @@ impl<R: AsyncRead + Unpin + Send> Lexer<R> {
                 Ok((token, used)) => {
                     if token.is_none() {
                         let position = self.source.comment_position();
-                        self.comments.comment(&self.spill[..used], position);
+                        let text = Self::comment_text(&self.spill[..used]);
+                        self.comments.comment(text, position);
                     }
                     self.source.consume(used - held);
                     return Ok(token);

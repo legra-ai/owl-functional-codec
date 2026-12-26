@@ -7,8 +7,6 @@ mod buffers;
 mod class_cursor;
 mod class_expression;
 mod class_frame;
-mod comment;
-mod comment_track;
 mod commented;
 mod data_range_arity;
 mod end_scan;
@@ -24,8 +22,8 @@ mod write_prefixes;
 mod writer;
 
 pub use buffers::ReaderBuffers;
-pub use comment::{Comment, CommentPlace, Comments, EventNumber};
 pub use memory_budget::reader::{MemoryBudget, MemoryBudgetError};
+pub use owl_structural_model::{Comment, CommentPlace, EventNumber, Occurrences};
 pub use rdf_structural_model::DocumentPosition;
 pub use read_error::ReadError;
 pub use structure_limits::StructureLimits;
@@ -35,7 +33,7 @@ use std::num::NonZeroUsize;
 
 use iri_rfc3987::Iri;
 use owl_structural_model::{
-    Annotation, Axiom, AxiomAnnotations, BlankNodeId, DataRange, Entity, EntityKind,
+    Annotation, Axiom, AxiomAnnotations, BlankNodeId, DataRange, Entity, EntityKind, EventRole,
     FacetRestriction, Individual, KeyProperties, ObjectPropertyChain, ObjectPropertyExpression,
     OntologyId, OwlLiteral, SubObjectPropertyExpression, UnaryDataRange, UnorderedPair,
 };
@@ -203,18 +201,15 @@ impl<R: AsyncRead + Unpin + Send> FunctionalReader<R> {
             return Ok(None);
         }
         self.event_budget.start_event();
-        let first = self.next_token();
         if let Some(event) = self.buffered_class_axiom() {
-            let end = self.next_token();
-            self.lexer.comments_mut().event(&event, first, end);
+            self.end_event(&event);
             return Ok(Some(event));
         }
         self.stopped = true;
         match self.parse_event().await {
             Ok(event) => {
                 self.stopped = false;
-                let end = self.next_token();
-                self.lexer.comments_mut().event(&event, first, end);
+                self.end_event(&event);
                 Ok(Some(event))
             }
             Err(error) => {
@@ -224,9 +219,16 @@ impl<R: AsyncRead + Unpin + Send> FunctionalReader<R> {
         }
     }
 
-    /// The number of the token that the next event starts with.
-    fn next_token(&self) -> u64 {
-        self.lexer.comments().next_token(self.lookahead.is_some())
+    /// Give the comments of `event`, which was just read, their place.
+    #[inline]
+    fn end_event(&mut self, event: &Event) {
+        let role = match event {
+            Event::Prefix { .. } => EventRole::Prefix,
+            Event::End => EventRole::End,
+            _ => EventRole::Content,
+        };
+        let is_ahead = self.lookahead.is_some();
+        self.lexer.comments_mut().event(role, is_ahead);
     }
 
     async fn parse_event(&mut self) -> Result<Event, ReadError> {
