@@ -3,6 +3,7 @@
 use std::io;
 
 use rdf_structural_model::DocumentPosition;
+use rdf_winnow::ByteOrderMark;
 use tokio::io::{AsyncRead, AsyncReadExt};
 
 use crate::budget::MemoryPlan;
@@ -18,12 +19,15 @@ enum TokenStart {
 
 /// Buffers a source. It reads only when no byte is left, one read at a time
 /// and only while polled, so no byte that has arrived waits for a later one.
+/// A byte order mark at the start of the document counts as consumed.
 pub(crate) struct ReadAhead<R> {
     source: R,
     // bounded: at most `max_capacity`.
     bytes: Vec<u8>,
     /// `bytes[start..]` is not consumed yet; at most `bytes.len()`.
     start: usize,
+    /// Whether the document has begun, after a byte order mark if it has one.
+    begun: bool,
     /// The document position of the buffer's first byte. Lines are counted
     /// only over text that leaves the buffer.
     front: DocumentPosition,
@@ -46,6 +50,7 @@ impl<R> ReadAhead<R> {
             source,
             bytes: buffer,
             start: 0,
+            begun: false,
             front: DocumentPosition::START,
             token: TokenStart::Buffered(0),
             statement: TokenStart::Buffered(0),
@@ -103,8 +108,8 @@ impl<R> ReadAhead<R> {
     }
 
     /// Empty the buffer, whose bytes are all consumed, and give it its
-    /// planned size, which is returned.
-    fn make_room(&mut self) -> usize {
+    /// planned size.
+    fn make_room(&mut self) {
         self.token = TokenStart::Passed(self.position(self.token));
         self.statement = TokenStart::Passed(self.position(self.statement));
         self.front = self.front.after(&self.bytes);
@@ -119,7 +124,16 @@ impl<R> ReadAhead<R> {
             self.bytes = Vec::new();
             self.bytes.reserve_exact(self.capacity);
         }
-        self.capacity
+    }
+
+    /// Start after a byte order mark if the document has one. Until a byte
+    /// follows it, or shows that there is none, nothing is unconsumed and the
+    /// next read adds to the buffer.
+    #[cold]
+    fn begin(&mut self, complete: bool) {
+        let skip = ByteOrderMark::skip(&self.bytes, complete);
+        self.start = skip.unwrap_or(self.bytes.len());
+        self.begun = complete || self.start < self.bytes.len();
     }
 }
 
@@ -127,12 +141,20 @@ impl<R: AsyncRead + Unpin> ReadAhead<R> {
     /// The bytes not consumed yet, after one read when there are none;
     /// empty at the end of the source.
     pub(crate) async fn fill(&mut self) -> io::Result<&[u8]> {
-        if self.start == self.bytes.len() {
-            let room = self.make_room();
+        while self.start == self.bytes.len() {
+            if self.begun || self.bytes.is_empty() {
+                self.make_room();
+            }
             let count = self.source.read_buf(&mut self.bytes).await?;
-            if count >= room {
+            if count >= self.capacity {
                 // The source may have had more to give.
-                self.capacity = (2 * room).min(self.max_capacity);
+                self.capacity = (2 * self.capacity).min(self.max_capacity);
+            }
+            if !self.begun {
+                self.begin(count == 0);
+            }
+            if count == 0 {
+                break;
             }
         }
         Ok(self.buffer())
