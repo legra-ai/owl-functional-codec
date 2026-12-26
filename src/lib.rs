@@ -16,6 +16,7 @@ mod namespace_cache;
 mod prefixes;
 mod read_ahead;
 mod read_error;
+mod structure_limits;
 mod word;
 mod writer;
 
@@ -23,6 +24,7 @@ pub use buffers::ReaderBuffers;
 pub use memory_budget::reader::{MemoryBudget, MemoryBudgetError};
 pub use rdf_structural_model::DocumentPosition;
 pub use read_error::ReadError;
+pub use structure_limits::StructureLimits;
 pub use writer::{FunctionalWriter, WriteError, WriteLimits};
 
 use std::num::NonZeroUsize;
@@ -39,12 +41,6 @@ use event_budget::EventBudget;
 use lexer::{Lexer, Token};
 use prefixes::{PrefixRejection, PrefixTable};
 
-const AXIOM_OPERANDS: usize = 1024;
-const KEY_OPERANDS: usize = 1024;
-const ANNOTATION_DEPTH: usize = 64;
-const ANNOTATION_NODES: usize = 4096;
-const EXPRESSION_DEPTH: usize = 64;
-const EXPRESSION_NODES: usize = 4096;
 /// Syntax error for an n-ary range where OWL 2 requires a unary one.
 const UNARY_DATA_RANGE: &str = "a unary data range";
 
@@ -110,8 +106,7 @@ enum Stage {
 pub struct FunctionalReader<R> {
     lexer: Lexer<R>,
     limits: Limits,
-    class_operand_limit: usize,
-    property_chain_limit: usize,
+    structure: StructureLimits,
     prefixes: PrefixTable,
     lookahead: Option<Token>,
     /// Open class constructors, reused across class expressions.
@@ -132,17 +127,26 @@ impl<R: AsyncRead + Unpin + Send> FunctionalReader<R> {
         Self::with_buffers(source, limits, ReaderBuffers::new())
     }
 
-    /// Set the maximum number of list operands in one n-ary class axiom.
-    /// The default is 1024. The distinguished DisjointUnion class is separate.
-    pub fn with_class_operand_limit(mut self, limit: NonZeroUsize) -> Self {
-        self.class_operand_limit = limit.get();
+    /// Set how much structure one event may have. This replaces what
+    /// [`Self::with_class_operand_limit`] and
+    /// [`Self::with_property_chain_limit`] set before.
+    #[must_use]
+    pub fn with_structure_limits(mut self, limits: StructureLimits) -> Self {
+        self.structure = limits;
         self
     }
 
-    /// Set the maximum number of members in one object property chain.
-    /// The default is 1024.
+    /// Set the maximum number of list operands in one n-ary class axiom, as
+    /// [`StructureLimits::with_class_operands`] does.
+    pub fn with_class_operand_limit(mut self, limit: NonZeroUsize) -> Self {
+        self.structure = self.structure.with_class_operands(limit);
+        self
+    }
+
+    /// Set the maximum number of members in one object property chain, as
+    /// [`StructureLimits::with_chain_members`] does.
     pub fn with_property_chain_limit(mut self, limit: NonZeroUsize) -> Self {
-        self.property_chain_limit = limit.get();
+        self.structure = self.structure.with_chain_members(limit);
         self
     }
 
@@ -291,9 +295,9 @@ impl<R: AsyncRead + Unpin + Send> FunctionalReader<R> {
                             if token == Token::Close {
                                 break;
                             }
-                            if properties.len() == AXIOM_OPERANDS {
+                            if properties.len() == self.structure.list_operands {
                                 return Err(ReadError::ObjectPropertyOperandLimit {
-                                    limit: AXIOM_OPERANDS,
+                                    limit: self.structure.list_operands,
                                 });
                             }
                             properties.push(self.expand_property_expression(token).await?);
@@ -370,9 +374,9 @@ impl<R: AsyncRead + Unpin + Send> FunctionalReader<R> {
                             if token == Token::Close {
                                 break;
                             }
-                            if properties.len() == AXIOM_OPERANDS {
+                            if properties.len() == self.structure.list_operands {
                                 return Err(ReadError::DataPropertyOperandLimit {
-                                    limit: AXIOM_OPERANDS,
+                                    limit: self.structure.list_operands,
                                 });
                             }
                             properties.push(self.expand(token)?);
@@ -395,9 +399,9 @@ impl<R: AsyncRead + Unpin + Send> FunctionalReader<R> {
                             if token == Token::Close {
                                 break;
                             }
-                            if individuals.len() == AXIOM_OPERANDS {
+                            if individuals.len() == self.structure.list_operands {
                                 return Err(ReadError::IndividualOperandLimit {
-                                    limit: AXIOM_OPERANDS,
+                                    limit: self.structure.list_operands,
                                 });
                             }
                             individuals.push(self.expand_individual(token)?);
@@ -616,9 +620,9 @@ impl<R: AsyncRead + Unpin + Send> FunctionalReader<R> {
             if token == Token::Close {
                 break;
             }
-            if members.len() == self.property_chain_limit {
+            if members.len() == self.structure.chain_members {
                 return Err(ReadError::PropertyChainLimit {
-                    limit: self.property_chain_limit,
+                    limit: self.structure.chain_members,
                 });
             }
             members.push(self.expand_property_expression(token).await?);
@@ -681,7 +685,7 @@ impl<R: AsyncRead + Unpin + Send> FunctionalReader<R> {
         };
         let mut classes = Vec::new();
         loop {
-            if classes.len() < self.class_operand_limit
+            if classes.len() < self.structure.class_operands
                 && let Some(class) = self.buffered_class_expression()
             {
                 classes.push(class);
@@ -693,9 +697,9 @@ impl<R: AsyncRead + Unpin + Send> FunctionalReader<R> {
             if token == Token::Close {
                 break;
             }
-            if classes.len() == self.class_operand_limit {
+            if classes.len() == self.structure.class_operands {
                 return Err(ReadError::ClassOperandLimit {
-                    limit: self.class_operand_limit,
+                    limit: self.structure.class_operands,
                 });
             }
             classes.push(self.class_expression_from(token).await?);
@@ -730,13 +734,13 @@ impl<R: AsyncRead + Unpin + Send> FunctionalReader<R> {
                 {
                     return Err(ReadError::Syntax("one complement operand"));
                 }
-                if enclosing_depth + frames.len() >= EXPRESSION_DEPTH {
+                if enclosing_depth + frames.len() >= self.structure.expression_depth {
                     return Err(ReadError::DataRangeLimit {
-                        limit: EXPRESSION_DEPTH,
+                        limit: self.structure.expression_depth,
                         dimension: "nesting levels",
                     });
                 }
-                reserve_data_range_node(nodes)?;
+                self.reserve_data_range_node(nodes)?;
                 let operator = match &token {
                     Token::Word(word) => match word.as_str() {
                         "DataIntersectionOf" => Some(BooleanOperator::Intersection),
@@ -764,6 +768,18 @@ impl<R: AsyncRead + Unpin + Send> FunctionalReader<R> {
         }
     }
 
+    fn reserve_data_range_node(&self, nodes: &mut usize) -> Result<(), ReadError> {
+        let limit = self.structure.expression_nodes;
+        if *nodes == limit {
+            return Err(ReadError::DataRangeLimit {
+                limit,
+                dimension: "nodes",
+            });
+        }
+        *nodes += 1;
+        Ok(())
+    }
+
     async fn range_leaf(
         &mut self,
         token: Token,
@@ -784,7 +800,7 @@ impl<R: AsyncRead + Unpin + Send> FunctionalReader<R> {
                     if token == Token::Close {
                         break;
                     }
-                    reserve_data_range_node(nodes)?;
+                    self.reserve_data_range_node(nodes)?;
                     literals.push(self.literal(token).await?);
                 }
                 DataRange::data_one_of(literals)
@@ -802,7 +818,7 @@ impl<R: AsyncRead + Unpin + Send> FunctionalReader<R> {
                     if token == Token::Close {
                         break;
                     }
-                    reserve_data_range_node(nodes)?;
+                    self.reserve_data_range_node(nodes)?;
                     let facet = self.expand(token)?;
                     let token = self.required("facet literal").await?;
                     facets.push(FacetRestriction::new(facet, self.literal(token).await?));
@@ -850,9 +866,9 @@ impl<R: AsyncRead + Unpin + Send> FunctionalReader<R> {
             if token == Token::Close {
                 break;
             }
-            if object_properties.len() == KEY_OPERANDS {
+            if object_properties.len() == self.structure.list_operands {
                 return Err(ReadError::KeyOperandLimit {
-                    limit: KEY_OPERANDS,
+                    limit: self.structure.list_operands,
                 });
             }
             object_properties.push(self.expand_property_expression(token).await?);
@@ -861,7 +877,7 @@ impl<R: AsyncRead + Unpin + Send> FunctionalReader<R> {
         self.expect(Token::Open, "opening data key group parenthesis")
             .await?;
         let mut data_properties = Vec::new();
-        let remaining = KEY_OPERANDS - object_properties.len();
+        let remaining = self.structure.list_operands - object_properties.len();
         loop {
             let token = self
                 .required("data property or closing key group parenthesis")
@@ -871,7 +887,7 @@ impl<R: AsyncRead + Unpin + Send> FunctionalReader<R> {
             }
             if data_properties.len() == remaining {
                 return Err(ReadError::KeyOperandLimit {
-                    limit: KEY_OPERANDS,
+                    limit: self.structure.list_operands,
                 });
             }
             data_properties.push(self.expand(token)?);
@@ -925,17 +941,6 @@ impl<R: AsyncRead + Unpin + Send> FunctionalReader<R> {
         self.prefixes
             .expand_token(token, self.limits.token_bytes.get(), &mut self.event_budget)
     }
-}
-
-fn reserve_data_range_node(nodes: &mut usize) -> Result<(), ReadError> {
-    if *nodes == EXPRESSION_NODES {
-        return Err(ReadError::DataRangeLimit {
-            limit: EXPRESSION_NODES,
-            dimension: "nodes",
-        });
-    }
-    *nodes += 1;
-    Ok(())
 }
 
 /// Whether `token` opens an `ObjectInverseOf` property expression.

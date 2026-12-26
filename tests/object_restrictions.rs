@@ -2,7 +2,7 @@ use std::num::NonZeroUsize;
 
 use iri_rfc3987::Iri;
 use owl_functional_codec::{
-    Event, FunctionalReader, FunctionalWriter, Limits, ReadError, WriteLimits,
+    Event, FunctionalReader, FunctionalWriter, Limits, ReadError, StructureLimits, WriteLimits,
 };
 use owl_structural_model::{
     Axiom, Cardinality, ClassExpression, Individual, ObjectPropertyExpression, OntologyId,
@@ -131,7 +131,8 @@ async fn object_enumeration_and_enclosing_expression_share_budget() {
     );
     let (mut sender, source) = tokio::io::duplex(65_536);
     sender.write_all(input.as_bytes()).await.unwrap();
-    let mut reader = FunctionalReader::new(source, limits());
+    let mut reader = FunctionalReader::new(source, limits())
+        .with_structure_limits(StructureLimits::new().with_expression_nodes(size(4096)));
     assert!(matches!(
         reader.next_event().await.unwrap(),
         Some(Event::Ontology(_))

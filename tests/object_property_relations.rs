@@ -2,7 +2,7 @@ use std::num::NonZeroUsize;
 
 use iri_rfc3987::Iri;
 use owl_functional_codec::{
-    Event, FunctionalReader, FunctionalWriter, Limits, ReadError, WriteLimits,
+    Event, FunctionalReader, FunctionalWriter, Limits, ReadError, StructureLimits, WriteLimits,
 };
 use owl_structural_model::{Axiom, Individual, ObjectPropertyExpression, OntologyId};
 
@@ -96,7 +96,8 @@ async fn object_list_refuses_excess_before_reading_its_operand_or_eof() {
         "<urn:p> ".repeat(1024)
     );
     input.write_all(partial.as_bytes()).await.unwrap();
-    let mut reader = FunctionalReader::new(source, limits());
+    let mut reader = FunctionalReader::new(source, limits())
+        .with_structure_limits(StructureLimits::new().with_list_operands(size(1024)));
     assert!(matches!(
         reader.next_event().await.unwrap(),
         Some(Event::Ontology(_))

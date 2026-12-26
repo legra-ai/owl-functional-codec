@@ -10,8 +10,7 @@ use rdf_winnow::is_blank_node_label;
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 
 use crate::{
-    ANNOTATION_DEPTH, ANNOTATION_NODES, AXIOM_OPERANDS, EXPRESSION_DEPTH, EXPRESSION_NODES, Event,
-    KEY_OPERANDS, Stage,
+    Event, Stage, StructureLimits,
     namespace_cache::NamespaceCache,
     prefixes::{PrefixRejection, PrefixTable},
 };
@@ -90,8 +89,7 @@ impl std::error::Error for WriteError {
 pub struct FunctionalWriter<W> {
     sink: W,
     limits: WriteLimits,
-    class_operand_limit: usize,
-    property_chain_limit: usize,
+    structure: StructureLimits,
     stage: Stage,
     prefixes: PrefixTable,
     namespaces: NamespaceCache,
@@ -106,8 +104,7 @@ impl<W: AsyncWrite + Unpin> FunctionalWriter<W> {
         Self {
             sink,
             limits,
-            class_operand_limit: AXIOM_OPERANDS,
-            property_chain_limit: AXIOM_OPERANDS,
+            structure: StructureLimits::new(),
             stage: Stage::Prefixes,
             prefixes: PrefixTable::empty(limits.prefixes),
             namespaces: NamespaceCache::default(),
@@ -117,17 +114,26 @@ impl<W: AsyncWrite + Unpin> FunctionalWriter<W> {
         }
     }
 
+    /// Set how much structure one event may have. Use the same limits when
+    /// reading. This replaces what [`Self::with_class_operand_limit`] and
+    /// [`Self::with_property_chain_limit`] set before.
+    #[must_use]
+    pub fn with_structure_limits(mut self, limits: StructureLimits) -> Self {
+        self.structure = limits;
+        self
+    }
+
     /// Set the operand limit for n-ary class axioms. Use the same limit when reading.
     #[must_use]
     pub fn with_class_operand_limit(mut self, limit: NonZeroUsize) -> Self {
-        self.class_operand_limit = limit.get();
+        self.structure = self.structure.with_class_operands(limit);
         self
     }
 
     /// Set the object property chain limit. Use the same limit when reading.
     #[must_use]
     pub fn with_property_chain_limit(mut self, limit: NonZeroUsize) -> Self {
-        self.property_chain_limit = limit.get();
+        self.structure = self.structure.with_chain_members(limit);
         self
     }
 
@@ -138,15 +144,12 @@ impl<W: AsyncWrite + Unpin> FunctionalWriter<W> {
         if self.stopped {
             return Err(WriteError::Stopped);
         }
-        let operand_limits = OperandLimits {
-            class: self.class_operand_limit,
-            property_chain: self.property_chain_limit,
-        };
         let mut bytes = std::mem::take(&mut self.buffer);
         bytes.clear();
         let mut output = Encoder {
             bytes,
             limit: self.limits.event_bytes.get(),
+            structure: self.structure,
             reserved: 0,
             blank_scope: self.blank_scope.clone(),
             prefixes: &self.prefixes,
@@ -196,7 +199,7 @@ impl<W: AsyncWrite + Unpin> FunctionalWriter<W> {
                 Stage::Annotations
             }
             (Stage::Imports | Stage::Annotations | Stage::Axioms, Event::Axiom(axiom)) => {
-                operand_limits.check(axiom)?;
+                self.structure.check(axiom)?;
                 output.axiom(axiom)?;
                 Stage::Axioms
             }
@@ -231,34 +234,30 @@ impl<W: AsyncWrite + Unpin> FunctionalWriter<W> {
     }
 }
 
-/// The writer's n-ary operand limits, checked before an axiom is encoded.
-#[derive(Clone, Copy)]
-struct OperandLimits {
-    class: usize,
-    property_chain: usize,
-}
-
-impl OperandLimits {
+impl StructureLimits {
+    /// Check the lists of an axiom before it is encoded.
     fn check(&self, axiom: &Axiom) -> Result<(), WriteError> {
         let (actual, limit) = match axiom {
             Axiom::EquivalentClasses { classes, .. }
             | Axiom::DisjointClasses { classes, .. }
-            | Axiom::DisjointUnion { classes, .. } => (classes.as_slice().len(), self.class),
+            | Axiom::DisjointUnion { classes, .. } => {
+                (classes.as_slice().len(), self.class_operands)
+            }
             Axiom::SubObjectPropertyOf {
                 sub_property: SubObjectPropertyExpression::Chain(chain),
                 ..
-            } => (chain.as_slice().len(), self.property_chain),
+            } => (chain.as_slice().len(), self.chain_members),
             Axiom::EquivalentObjectProperties { properties, .. }
             | Axiom::DisjointObjectProperties { properties, .. } => {
-                (properties.as_slice().len(), AXIOM_OPERANDS)
+                (properties.as_slice().len(), self.list_operands)
             }
             Axiom::EquivalentDataProperties { properties, .. }
             | Axiom::DisjointDataProperties { properties, .. } => {
-                (properties.as_slice().len(), AXIOM_OPERANDS)
+                (properties.as_slice().len(), self.list_operands)
             }
             Axiom::SameIndividual { individuals, .. }
             | Axiom::DifferentIndividuals { individuals, .. } => {
-                (individuals.as_slice().len(), AXIOM_OPERANDS)
+                (individuals.as_slice().len(), self.list_operands)
             }
             _ => return Ok(()),
         };
@@ -275,6 +274,7 @@ impl OperandLimits {
 struct Encoder<'a> {
     bytes: Vec<u8>,
     limit: usize,
+    structure: StructureLimits,
     reserved: usize,
     blank_scope: Option<Iri<String>>,
     prefixes: &'a PrefixTable,
@@ -357,6 +357,7 @@ impl Encoder<'_> {
         let mut annotations = Encoder {
             bytes: Vec::new(),
             limit: self.limit,
+            structure: self.structure,
             reserved: self.bytes.len(),
             blank_scope: self.blank_scope.take(),
             prefixes: self.prefixes,
@@ -378,7 +379,7 @@ impl Encoder<'_> {
         depth: usize,
         nodes: &mut usize,
     ) -> Result<(), WriteError> {
-        if depth > ANNOTATION_DEPTH || *nodes == ANNOTATION_NODES {
+        if depth > self.structure.annotation_depth || *nodes == self.structure.annotation_nodes {
             return Err(WriteError::Unsupported("annotation structure limit"));
         }
         *nodes += 1;
@@ -548,7 +549,7 @@ impl Encoder<'_> {
                     .object_properties()
                     .len()
                     .saturating_add(properties.data_properties().len())
-                    > KEY_OPERANDS
+                    > self.structure.list_operands
                 {
                     return Err(WriteError::Unsupported("key property limit"));
                 }
@@ -714,10 +715,10 @@ impl Encoder<'_> {
         depth: usize,
         nodes: &mut usize,
     ) -> Result<(), WriteError> {
-        if depth > EXPRESSION_DEPTH {
+        if depth > self.structure.expression_depth {
             return Err(WriteError::Unsupported("data range structure limit"));
         }
-        reserve_data_range_node(nodes)?;
+        self.reserve_node(nodes, "data range structure limit")?;
         let operands = match range {
             DataRange::Datatype(iri) | DataRange::NaryDatatype { datatype: iri, .. } => {
                 return self.iri(iri);
@@ -729,7 +730,7 @@ impl Encoder<'_> {
             DataRange::DataOneOf(literals) => {
                 self.append("DataOneOf(")?;
                 for (index, literal) in literals.as_slice().iter().enumerate() {
-                    reserve_data_range_node(nodes)?;
+                    self.reserve_node(nodes, "data range structure limit")?;
                     if index != 0 {
                         self.append(" ")?;
                     }
@@ -744,7 +745,7 @@ impl Encoder<'_> {
                 self.append("DatatypeRestriction(")?;
                 self.iri(datatype)?;
                 for restriction in restrictions.as_slice() {
-                    reserve_data_range_node(nodes)?;
+                    self.reserve_node(nodes, "data range structure limit")?;
                     self.append(" ")?;
                     self.iri(restriction.facet())?;
                     self.append(" ")?;
@@ -799,10 +800,10 @@ impl Encoder<'_> {
         depth: usize,
         nodes: &mut usize,
     ) -> Result<(), WriteError> {
-        if depth > EXPRESSION_DEPTH {
+        if depth > self.structure.expression_depth {
             return Err(WriteError::Unsupported("class expression structure limit"));
         }
-        reserve_class_node(nodes)?;
+        self.reserve_node(nodes, "class expression structure limit")?;
         if let ClassExpression::Named(iri) = expression {
             return self.iri(iri);
         }
@@ -823,7 +824,7 @@ impl Encoder<'_> {
             }
             ClassExpression::ObjectOneOf(individuals) => {
                 for (index, individual) in individuals.as_slice().iter().enumerate() {
-                    reserve_class_node(nodes)?;
+                    self.reserve_node(nodes, "class expression structure limit")?;
                     if index != 0 {
                         self.append(" ")?;
                     }
@@ -872,7 +873,7 @@ impl Encoder<'_> {
             ClassExpression::DataSomeValuesFrom { properties, range }
             | ClassExpression::DataAllValuesFrom { properties, range } => {
                 for property in properties.as_slice() {
-                    reserve_class_node(nodes)?;
+                    self.reserve_node(nodes, "class expression structure limit")?;
                     self.iri(property)?;
                     self.append(" ")?;
                 }
@@ -912,6 +913,14 @@ impl Encoder<'_> {
         self.append(")")
     }
 
+    fn reserve_node(&self, nodes: &mut usize, limit: &'static str) -> Result<(), WriteError> {
+        if *nodes == self.structure.expression_nodes {
+            return Err(WriteError::Unsupported(limit));
+        }
+        *nodes += 1;
+        Ok(())
+    }
+
     fn class_list(
         &mut self,
         keyword: &str,
@@ -932,20 +941,4 @@ impl Encoder<'_> {
         }
         self.append(")\n")
     }
-}
-
-fn reserve_data_range_node(nodes: &mut usize) -> Result<(), WriteError> {
-    if *nodes == EXPRESSION_NODES {
-        return Err(WriteError::Unsupported("data range structure limit"));
-    }
-    *nodes += 1;
-    Ok(())
-}
-
-fn reserve_class_node(nodes: &mut usize) -> Result<(), WriteError> {
-    if *nodes == EXPRESSION_NODES {
-        return Err(WriteError::Unsupported("class expression structure limit"));
-    }
-    *nodes += 1;
-    Ok(())
 }

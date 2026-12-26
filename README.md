@@ -12,8 +12,7 @@ object-property characteristic axioms, including a named property or
 an `ObjectInverseOf` expression. `SubObjectPropertyOf` and
 `InverseObjectProperties` support those same operands. `SubObjectPropertyOf` also accepts ordered
 `ObjectPropertyChain` operands with named or inverse members. Reading a chain
-defaults to at most 1024 members, configurable with
-`with_property_chain_limit`. The two object property domain and range
+takes as many members as `StructureLimits` allows. The two object property domain and range
 axioms accept a named or inverse property and a supported class expression.
 `ClassAssertion` accepts a supported class expression and a named individual.
 `ObjectPropertyAssertion` accepts individuals and a named or inverse
@@ -23,8 +22,7 @@ axioms from `owl-structural-model` and leaves import retrieval to the caller.
 The reader bounds input read-ahead to 8 KiB by default (see
 [Memory](#memory)), with caller limits for tokens,
 comments, expanded IRIs, and retained prefix count. A class axiom list is
-limited to 1024 operands by default, configurable with
-`FunctionalReader::with_class_operand_limit`. Errors and cancelled
+limited to what `StructureLimits` allows. Errors and cancelled
 reads stop the reader. To accept a complete document, require the `End`
 event, which verifies that the closing ontology parenthesis is followed only
 by whitespace or comments and EOF.
@@ -41,11 +39,11 @@ Data restrictions support some and all values, has value, and minimum,
 maximum and exact cardinalities. Property lists retain order and repeated
 positions. Datatype arity is a semantic validation concern. An unqualified
 data cardinality uses `rdfs:Literal` in the model and omits it in output.
-Each expression is limited to 64 levels and 4096 nodes, including
+`StructureLimits` bounds the levels and nodes of each expression, including
 enumeration members, data property lists and nested data ranges.
 Supported axioms accept leading annotations, including nested annotations
-and scoped anonymous values. Each axiom's annotations share a limit of 64
-nesting levels and 4096 annotation nodes. Ontology-level annotations use the
+and scoped anonymous values. Each axiom's annotations share a limit on
+nesting levels and annotation nodes. Ontology-level annotations use the
 same bounded grammar. The reader and writer emit or accept one
 `Event::OntologyAnnotation` per top-level annotation, between imports and
 axioms. `AnnotationAssertion`, `SubAnnotationPropertyOf`,
@@ -67,10 +65,16 @@ another. Prefixes must precede the ontology header, and imports must precede
 axioms. A successful `End` closes the document and flushes the sink. Output
 errors and interrupted writes stop the writer and may leave a partial event.
 Validation failures are reported before writing any bytes for that event.
-The reader and writer default to 1024 operands for n-ary class, object
-property, data property and individual axioms, and for object property
-chains. Configure class axiom and chain limits on both sides when using
-non-default limits.
+The reader and writer have the same [structure limits](#structure-limits) by
+default. When you change them, change them on both sides.
+
+## Structure limits
+
+`StructureLimits` says how long the lists of an event may be, how deep it may
+nest and how many nodes it may have. The defaults take the axioms of large
+ontologies, such as a `DifferentIndividuals` with 100,000 members; what an
+event takes in memory is limited in bytes. `FunctionalReader` and
+`FunctionalWriter` take other limits with `with_structure_limits`.
 
 ## Memory
 
@@ -157,10 +161,13 @@ document ends in events or a typed error, within these limits:
 | Bytes of a token, a comment or an expanded IRI | none, always given | `Limits::token_bytes` |
 | Prefix declarations | none, always given | `Limits::prefixes` |
 | Bytes of one event | 64 MiB, or four times `token_bytes` if that is more | `with_event_bytes_limit` |
-| Operands of a class axiom | 1024 | `with_class_operand_limit` |
-| Members of a property chain | 1024 | `with_property_chain_limit` |
-| Operands of other lists and keys | 1024 | fixed |
-| Nesting and nodes of an expression, a data range or an axiom's annotations | 64 and 4096 | fixed |
+| Operands of a class axiom | 1,048,576 | `StructureLimits::with_class_operands` |
+| Members of a property chain | 1,048,576 | `StructureLimits::with_chain_members` |
+| Operands of other lists and keys | 1,048,576 | `StructureLimits::with_list_operands` |
+| Nesting of an expression or a data range | 64, at most 256 | `StructureLimits::with_expression_depth` |
+| Nodes of an expression or a data range | 1,048,576 | `StructureLimits::with_expression_nodes` |
+| Nesting of annotations | 64, at most 256 | `StructureLimits::with_annotation_depth` |
+| Annotations of an axiom | 1,048,576 | `StructureLimits::with_annotation_nodes` |
 
 The event limit counts what the reader has to hold, not what was sent: a
 prefixed name counts with its namespace, so a few bytes that stand for a long
@@ -237,17 +244,17 @@ See the [OWL ecosystem map](https://github.com/legra-ai/owl-structural-model/blo
 
 The codec reads and writes SameIndividual and DifferentIndividuals, preserving
 source order and repeated occurrences.
-The reader accepts up to 1024 individuals per axiom.
+`StructureLimits` bounds the individuals per axiom.
 
 `DataPropertyAssertion` and `NegativeDataPropertyAssertion` support named properties and individuals. Values can be plain strings, typed literals, or language-tagged strings.
 
-`DataPropertyDomain`, `DataPropertyRange`, `FunctionalDataProperty`, and `SubDataPropertyOf` support named operands. Domains use the supported class-expression grammar. DataPropertyRange and DatatypeDefinition support named datatypes and nested DataUnionOf, DataIntersectionOf, and DataComplementOf. Reader and writer bound each data range to 64 levels and 4096 nodes. DataOneOf and DatatypeRestriction share the literal codec, retaining exact lexical forms and facet IRIs. Each enumeration value or facet/literal pair counts toward the 4096-node budget.
+`DataPropertyDomain`, `DataPropertyRange`, `FunctionalDataProperty`, and `SubDataPropertyOf` support named operands. Domains use the supported class-expression grammar. DataPropertyRange and DatatypeDefinition support named datatypes and nested DataUnionOf, DataIntersectionOf, and DataComplementOf. `StructureLimits` bounds the levels and nodes of each data range. DataOneOf and DatatypeRestriction share the literal codec, retaining exact lexical forms and facet IRIs. Each enumeration value or facet/literal pair counts as a node.
 
-`EquivalentDataProperties` and `DisjointDataProperties` preserve operand order and repeated occurrences. The reader accepts up to 1024 properties per axiom.
+`EquivalentDataProperties` and `DisjointDataProperties` preserve operand order and repeated occurrences.
 
-`EquivalentObjectProperties` and `DisjointObjectProperties` preserve operand order and repeats, including inverse expressions. The reader accepts up to 1024 properties per axiom. `NegativeObjectPropertyAssertion` supports individuals and named or inverse properties.
+`EquivalentObjectProperties` and `DisjointObjectProperties` preserve operand order and repeats, including inverse expressions. `NegativeObjectPropertyAssertion` supports individuals and named or inverse properties.
 
-`HasKey` accepts a supported class expression and separate object and data property groups. One group may be empty, but the key must have at least one property. The groups share a 1024-operand limit. Object properties may be inverse expressions.
+`HasKey` accepts a supported class expression and separate object and data property groups. One group may be empty, but the key must have at least one property. The groups share one operand limit. Object properties may be inverse expressions.
 
 Anonymous individuals require a caller-owned scope supplied through
 `FunctionalReader::with_blank_node_scope`. Equal labels refer to the same

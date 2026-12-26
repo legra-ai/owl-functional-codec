@@ -22,7 +22,7 @@ fn axioms() -> [Axiom; 6] {
 }
 
 use owl_functional_codec::{
-    Event, FunctionalReader, FunctionalWriter, Limits, ReadError, WriteLimits,
+    Event, FunctionalReader, FunctionalWriter, Limits, ReadError, StructureLimits, WriteLimits,
 };
 #[tokio::test]
 async fn data_property_axioms_round_trip() {
@@ -128,7 +128,8 @@ async fn data_property_operand_limit_applies_before_input_closes() {
             token_bytes: n(128),
             prefixes: 0,
         },
-    );
+    )
+    .with_structure_limits(StructureLimits::new().with_list_operands(n(1024)));
     assert!(matches!(
         reader.next_event().await.unwrap(),
         Some(Event::Ontology(_))
@@ -249,7 +250,8 @@ async fn data_range_size_limits_fail_before_unfinished_input() {
                 token_bytes: n(128),
                 prefixes: 0,
             },
-        );
+        )
+        .with_structure_limits(StructureLimits::new().with_expression_nodes(n(4096)));
         assert!(matches!(
             reader.next_event().await.unwrap(),
             Some(Event::Ontology(_))
@@ -407,7 +409,8 @@ async fn enumeration_and_facet_lists_share_a_single_nested_node_budget() {
             token_bytes: n(128),
             prefixes: 0,
         },
-    );
+    )
+    .with_structure_limits(StructureLimits::new().with_expression_nodes(n(4096)));
     assert!(matches!(
         reader.next_event().await.unwrap(),
         Some(Event::Ontology(_))

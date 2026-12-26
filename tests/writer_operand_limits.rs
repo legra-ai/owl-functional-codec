@@ -2,7 +2,7 @@ use std::num::NonZeroUsize;
 
 use iri_rfc3987::Iri;
 use owl_functional_codec::{
-    Event, FunctionalReader, FunctionalWriter, Limits, WriteError, WriteLimits,
+    Event, FunctionalReader, FunctionalWriter, Limits, StructureLimits, WriteError, WriteLimits,
 };
 use owl_structural_model::{
     Axiom, ClassExpression, Individual, ObjectPropertyChain, ObjectPropertyExpression, OntologyId,
@@ -51,9 +51,13 @@ fn axioms(count: usize) -> Vec<Axiom> {
 }
 
 #[tokio::test]
-async fn default_writer_caps_all_nary_axioms_at_the_default_reader_limit() {
+async fn writer_caps_all_nary_axioms_at_the_reader_limit() {
     let header = Event::Ontology(OntologyId::anonymous());
-    let mut writer = FunctionalWriter::new(Vec::new(), limits());
+    let structure = StructureLimits::new()
+        .with_class_operands(size(1024))
+        .with_chain_members(size(1024))
+        .with_list_operands(size(1024));
+    let mut writer = FunctionalWriter::new(Vec::new(), limits()).with_structure_limits(structure);
     writer.write_event(&header).await.unwrap();
     for axiom in axioms(1025) {
         let production = axiom.kind().functional_syntax_production();
@@ -78,7 +82,8 @@ async fn default_writer_caps_all_nary_axioms_at_the_default_reader_limit() {
             token_bytes: size(128),
             prefixes: 0,
         },
-    );
+    )
+    .with_structure_limits(structure);
     for event in [header].into_iter().chain(expected).chain([Event::End]) {
         assert_eq!(reader.next_event().await.unwrap(), Some(event));
     }

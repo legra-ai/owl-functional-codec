@@ -6,7 +6,7 @@ use crate::class_frame::{CardinalityKind, ClassFrame};
 use crate::data_range_arity::DataRangeArity;
 use tokio::io::AsyncRead;
 
-use super::{BooleanOperator, EXPRESSION_DEPTH, EXPRESSION_NODES, ReadError, UNARY_DATA_RANGE};
+use super::{BooleanOperator, ReadError, UNARY_DATA_RANGE};
 use super::{FunctionalReader, Token, is_inverse_keyword, is_iri_token};
 
 enum ClassHead {
@@ -43,13 +43,13 @@ impl<R: AsyncRead + Unpin + Send> FunctionalReader<R> {
                 {
                     return Err(ReadError::Syntax("one class filler or complement operand"));
                 }
-                if frames.len() == EXPRESSION_DEPTH {
+                if frames.len() == self.structure.expression_depth {
                     return Err(ReadError::ClassExpressionLimit {
-                        limit: EXPRESSION_DEPTH,
+                        limit: self.structure.expression_depth,
                         dimension: "nesting levels",
                     });
                 }
-                reserve_class_node(&mut nodes)?;
+                self.reserve_class_node(&mut nodes)?;
                 if is_iri_token(&token) {
                     ClassExpression::named(self.expand(token)?)
                 } else {
@@ -173,7 +173,7 @@ impl<R: AsyncRead + Unpin + Send> FunctionalReader<R> {
                     if token == Token::Close {
                         break;
                     }
-                    reserve_class_node(nodes)?;
+                    self.reserve_class_node(nodes)?;
                     individuals.push(self.expand_individual(token)?);
                 }
                 ClassExpression::object_one_of(individuals)
@@ -231,7 +231,7 @@ impl<R: AsyncRead + Unpin + Send> FunctionalReader<R> {
                         token = Token::FullIri(iri);
                         break;
                     }
-                    reserve_class_node(nodes)?;
+                    self.reserve_class_node(nodes)?;
                     properties.push(iri);
                     token = next;
                 }
@@ -304,6 +304,18 @@ impl<R: AsyncRead + Unpin + Send> FunctionalReader<R> {
             })
     }
 
+    fn reserve_class_node(&self, nodes: &mut usize) -> Result<(), ReadError> {
+        let limit = self.structure.expression_nodes;
+        if *nodes == limit {
+            return Err(ReadError::ClassExpressionLimit {
+                limit,
+                dimension: "nodes",
+            });
+        }
+        *nodes += 1;
+        Ok(())
+    }
+
     async fn cardinality(&mut self) -> Result<Cardinality, ReadError> {
         let Token::Word(value) = self.required("nonnegative cardinality").await? else {
             return Err(ReadError::Syntax("nonnegative cardinality"));
@@ -312,15 +324,4 @@ impl<R: AsyncRead + Unpin + Send> FunctionalReader<R> {
         Cardinality::try_new(value.into_string())
             .map_err(|_| ReadError::Syntax("nonnegative cardinality"))
     }
-}
-
-fn reserve_class_node(nodes: &mut usize) -> Result<(), ReadError> {
-    if *nodes == EXPRESSION_NODES {
-        return Err(ReadError::ClassExpressionLimit {
-            limit: EXPRESSION_NODES,
-            dimension: "nodes",
-        });
-    }
-    *nodes += 1;
-    Ok(())
 }

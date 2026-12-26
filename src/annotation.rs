@@ -3,7 +3,7 @@ use owl_structural_model::{
 };
 use tokio::io::AsyncRead;
 
-use super::{ANNOTATION_DEPTH, ANNOTATION_NODES, FunctionalReader, ReadError, Token};
+use super::{FunctionalReader, ReadError, Token};
 
 impl<R: AsyncRead + Unpin + Send> FunctionalReader<R> {
     pub(super) async fn axiom_annotations(&mut self) -> Result<AxiomAnnotations, ReadError> {
@@ -22,7 +22,7 @@ impl<R: AsyncRead + Unpin + Send> FunctionalReader<R> {
     }
 
     pub(super) async fn annotation(&mut self, nodes: &mut usize) -> Result<Annotation, ReadError> {
-        reserve_annotation(nodes)?;
+        self.reserve_annotation(nodes)?;
         self.expect(Token::Open, "opening annotation parenthesis")
             .await?;
         let mut frames = vec![Vec::new()];
@@ -31,13 +31,13 @@ impl<R: AsyncRead + Unpin + Send> FunctionalReader<R> {
                 .required("nested annotation or annotation property")
                 .await?;
             if is_annotation(&token) {
-                if frames.len() == ANNOTATION_DEPTH {
+                if frames.len() == self.structure.annotation_depth {
                     return Err(ReadError::AnnotationLimit {
-                        limit: ANNOTATION_DEPTH,
+                        limit: self.structure.annotation_depth,
                         dimension: "nesting levels",
                     });
                 }
-                reserve_annotation(nodes)?;
+                self.reserve_annotation(nodes)?;
                 self.expect(Token::Open, "opening annotation parenthesis")
                     .await?;
                 frames.push(Vec::new());
@@ -55,6 +55,18 @@ impl<R: AsyncRead + Unpin + Send> FunctionalReader<R> {
             };
             parent.push(annotation);
         }
+    }
+
+    fn reserve_annotation(&self, nodes: &mut usize) -> Result<(), ReadError> {
+        let limit = self.structure.annotation_nodes;
+        if *nodes == limit {
+            return Err(ReadError::AnnotationLimit {
+                limit,
+                dimension: "nodes",
+            });
+        }
+        *nodes += 1;
+        Ok(())
     }
 
     pub(super) async fn annotation_assertion(&mut self) -> Result<Axiom, ReadError> {
@@ -84,15 +96,4 @@ impl<R: AsyncRead + Unpin + Send> FunctionalReader<R> {
 
 fn is_annotation(token: &Token) -> bool {
     matches!(token, Token::Word(word) if word == "Annotation")
-}
-
-fn reserve_annotation(nodes: &mut usize) -> Result<(), ReadError> {
-    if *nodes == ANNOTATION_NODES {
-        return Err(ReadError::AnnotationLimit {
-            limit: ANNOTATION_NODES,
-            dimension: "nodes",
-        });
-    }
-    *nodes += 1;
-    Ok(())
 }

@@ -14,7 +14,7 @@ use rdf_winnow::owl::{OwlName, PrefixedName};
 use tokio::io::AsyncRead;
 
 use crate::{
-    BooleanOperator, EXPRESSION_DEPTH, EXPRESSION_NODES, Event, FunctionalReader, Stage,
+    BooleanOperator, Event, FunctionalReader, Stage, StructureLimits,
     buffered_token::BufferedToken, class_frame::ClassFrame, event_budget::EventBudget,
     lexeme::Lexeme, prefixes::PrefixTable,
 };
@@ -25,6 +25,7 @@ pub(crate) struct ClassCursor<'a> {
     at: usize,
     prefixes: &'a PrefixTable,
     token_bytes: usize,
+    limits: StructureLimits,
     /// What the event may still hold.
     budget: EventBudget,
 }
@@ -62,6 +63,7 @@ impl<'a> ClassCursor<'a> {
         chunk: &'a [u8],
         prefixes: &'a PrefixTable,
         token_bytes: usize,
+        limits: StructureLimits,
         budget: EventBudget,
     ) -> Self {
         Self {
@@ -69,6 +71,7 @@ impl<'a> ClassCursor<'a> {
             at: 0,
             prefixes,
             token_bytes,
+            limits,
             budget,
         }
     }
@@ -94,12 +97,11 @@ impl<'a> ClassCursor<'a> {
 
     /// Parse one unannotated `SubClassOf`, `EquivalentClasses` or
     /// `DisjointClasses` axiom, keyword included, from the start of the
-    /// chunk, with at most `operand_limit` list operands. Returns it and
+    /// chunk, within the limits. Returns it and
     /// the bytes it spans, or `None` as [`Self::class_expression`] does.
     pub(crate) fn class_axiom(
         mut self,
         frames: &mut Vec<ClassFrame>,
-        operand_limit: usize,
     ) -> Option<Parsed<Box<Axiom>>> {
         let Item::Keyword(keyword) = self.item()? else {
             return None;
@@ -116,7 +118,7 @@ impl<'a> ClassCursor<'a> {
                 // Two operands is the common count.
                 let mut classes = Vec::with_capacity(2);
                 while !self.closes() {
-                    if classes.len() == operand_limit {
+                    if classes.len() == self.limits.class_operands {
                         return None;
                     }
                     classes.push(self.expression(frames)?);
@@ -146,7 +148,10 @@ impl<'a> ClassCursor<'a> {
                 let full = frames
                     .last_mut()
                     .is_some_and(|frame| !frame.accepts_operand());
-                if full || frames.len() == EXPRESSION_DEPTH || nodes == EXPRESSION_NODES {
+                if full
+                    || frames.len() == self.limits.expression_depth
+                    || nodes == self.limits.expression_nodes
+                {
                     return None;
                 }
                 nodes += 1;
@@ -261,6 +266,7 @@ impl<R: AsyncRead + Unpin + Send> FunctionalReader<R> {
             self.lexer.buffer(),
             &self.prefixes,
             self.limits.token_bytes.get(),
+            self.structure,
             self.event_budget,
         );
         let parsed = cursor.class_expression(&mut frames);
@@ -287,9 +293,10 @@ impl<R: AsyncRead + Unpin + Send> FunctionalReader<R> {
             self.lexer.buffer(),
             &self.prefixes,
             self.limits.token_bytes.get(),
+            self.structure,
             self.event_budget,
         );
-        let parsed = cursor.class_axiom(&mut frames, self.class_operand_limit);
+        let parsed = cursor.class_axiom(&mut frames);
         self.class_frames = frames;
         let axiom = parsed?;
         self.lexer.consume(axiom.consumed);
