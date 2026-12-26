@@ -2,7 +2,7 @@
 
 mod support;
 
-use owl_functional_codec::{Event, Limits};
+use owl_functional_codec::{Event, Limits, StructureLimits};
 use support::{EVERYTHING, Outcome, same_outcome, size};
 
 const HEAD: &str = "Prefix(:=<urn:e:>) Ontology(\n";
@@ -47,6 +47,13 @@ async fn nesting_is_limited() {
 
 #[tokio::test]
 async fn lists_are_limited() {
+    let most = size(4096);
+    let structure = StructureLimits::new()
+        .with_class_operands(most)
+        .with_chain_members(most)
+        .with_list_operands(most)
+        .with_expression_nodes(most)
+        .with_annotation_nodes(most);
     let many = ":a ".repeat(5000);
     let literals = "\"\" ".repeat(5000);
     for (open, limit) in [
@@ -87,7 +94,12 @@ async fn lists_are_limited() {
             "AnnotationLimit",
         ),
     ] {
-        let seen = error(format!("{HEAD}{open}")).await;
+        let document = format!("{HEAD}{open}");
+        let seen = same_outcome(document.as_bytes(), limits(), |reader| {
+            reader.with_structure_limits(structure)
+        })
+        .await;
+        let (seen, _) = seen.failure.expect("an error");
         assert!(seen.starts_with(limit), "{seen}");
     }
 }

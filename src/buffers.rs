@@ -5,7 +5,7 @@ use memory_budget::reader::{MemoryBudget, MemoryBudgetError};
 use tokio::io::AsyncRead;
 
 use crate::{
-    AXIOM_OPERANDS, FunctionalReader, Limits, Stage, budget::MemoryPlan, class_frame::ClassFrame,
+    FunctionalReader, Limits, Stage, StructureLimits, budget::MemoryPlan, class_frame::ClassFrame,
     event_budget::EventBudget, lexer::Lexer, prefixes::PrefixTable,
 };
 
@@ -72,8 +72,7 @@ impl<R: AsyncRead + Unpin + Send> FunctionalReader<R> {
                 limits.token_bytes.get(),
             ),
             limits,
-            class_operand_limit: AXIOM_OPERANDS,
-            property_chain_limit: AXIOM_OPERANDS,
+            structure: StructureLimits::new(),
             prefixes,
             lookahead: None,
             class_frames: buffers.class_frames,

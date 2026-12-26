@@ -1,5 +1,7 @@
 use iri_rfc3987::Iri;
-use owl_functional_codec::{Event, FunctionalReader, FunctionalWriter, Limits, WriteLimits};
+use owl_functional_codec::{
+    Event, FunctionalReader, FunctionalWriter, Limits, StructureLimits, WriteLimits,
+};
 use owl_structural_model::{Axiom, Individual, OntologyId};
 use std::num::NonZeroUsize;
 
@@ -72,6 +74,9 @@ async fn rejects_under_arity_and_excess_operands() {
                 token_bytes: NonZeroUsize::new(128).unwrap(),
                 prefixes: 0,
             },
+        )
+        .with_structure_limits(
+            StructureLimits::new().with_list_operands(NonZeroUsize::new(1024).unwrap()),
         );
         assert!(matches!(
             reader.next_event().await.unwrap(),

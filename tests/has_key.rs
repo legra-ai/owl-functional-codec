@@ -2,7 +2,7 @@ use std::num::NonZeroUsize;
 
 use iri_rfc3987::Iri;
 use owl_functional_codec::{
-    Event, FunctionalReader, FunctionalWriter, Limits, ReadError, WriteLimits,
+    Event, FunctionalReader, FunctionalWriter, Limits, ReadError, StructureLimits, WriteLimits,
 };
 use owl_structural_model::{
     Axiom, ClassExpression, KeyProperties, ObjectPropertyExpression, OntologyId,
@@ -99,7 +99,8 @@ async fn key_operand_budget_is_shared_across_groups_before_eof() {
     );
     let (mut sender, input) = tokio::io::duplex(16384);
     sender.write_all(partial.as_bytes()).await.unwrap();
-    let mut reader = FunctionalReader::new(input, limits());
+    let mut reader = FunctionalReader::new(input, limits())
+        .with_structure_limits(StructureLimits::new().with_list_operands(size(1024)));
     assert!(matches!(
         reader.next_event().await.unwrap(),
         Some(Event::Ontology(_))
@@ -126,7 +127,8 @@ async fn writer_rejects_over_budget_key_before_emission() {
             event_bytes: size(16384),
             prefixes: 0,
         },
-    );
+    )
+    .with_structure_limits(StructureLimits::new().with_list_operands(size(1024)));
     writer
         .write_event(&Event::Ontology(OntologyId::anonymous()))
         .await

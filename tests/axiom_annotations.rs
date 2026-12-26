@@ -2,7 +2,7 @@ use std::num::NonZeroUsize;
 
 use iri_rfc3987::Iri;
 use owl_functional_codec::{
-    Event, FunctionalReader, FunctionalWriter, Limits, ReadError, WriteLimits,
+    Event, FunctionalReader, FunctionalWriter, Limits, ReadError, StructureLimits, WriteLimits,
 };
 use owl_structural_model::{
     Annotation, AnnotationValue, Axiom, AxiomAnnotations, BlankNodeId, ClassExpression, Entity,
@@ -167,7 +167,8 @@ async fn annotation_limits_fail_before_open_input_reaches_eof() {
             .write_all(format!("Ontology(Declaration({annotations}").as_bytes())
             .await
             .unwrap();
-        let mut reader = FunctionalReader::new(source, limits());
+        let mut reader = FunctionalReader::new(source, limits())
+            .with_structure_limits(StructureLimits::new().with_annotation_nodes(size(4096)));
         assert!(matches!(
             reader.next_event().await.unwrap(),
             Some(Event::Ontology(_))
