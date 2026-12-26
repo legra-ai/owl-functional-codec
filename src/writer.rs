@@ -1,5 +1,6 @@
 use std::{fmt, io, num::NonZeroUsize};
 
+use iri_namespace::IriPlace;
 use iri_rfc3987::Iri;
 use owl_structural_model::{
     Annotation, AnnotationSubject, AnnotationValue, Axiom, BlankNodeId, BuiltInEntity,
@@ -10,9 +11,7 @@ use rdf_winnow::is_blank_node_label;
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 
 use crate::{
-    Event, Stage, StructureLimits,
-    namespace_cache::NamespaceCache,
-    prefixes::{PrefixRejection, PrefixTable},
+    Event, Stage, StructureLimits, prefixes::PrefixRejection, write_prefixes::WritePrefixes,
 };
 
 /// Limits on one UTF-8 event and the prefix names retained before the header.
@@ -91,8 +90,7 @@ pub struct FunctionalWriter<W> {
     limits: WriteLimits,
     structure: StructureLimits,
     stage: Stage,
-    prefixes: PrefixTable,
-    namespaces: NamespaceCache,
+    prefixes: WritePrefixes,
     /// One event's encoding, reused so each event does not regrow a buffer.
     buffer: Vec<u8>,
     blank_scope: Option<Iri<String>>,
@@ -106,8 +104,7 @@ impl<W: AsyncWrite + Unpin> FunctionalWriter<W> {
             limits,
             structure: StructureLimits::new(),
             stage: Stage::Prefixes,
-            prefixes: PrefixTable::for_writing(limits.prefixes),
-            namespaces: NamespaceCache::default(),
+            prefixes: WritePrefixes::new(limits.prefixes),
             buffer: Vec::new(),
             blank_scope: None,
             stopped: false,
@@ -152,8 +149,7 @@ impl<W: AsyncWrite + Unpin> FunctionalWriter<W> {
             structure: self.structure,
             reserved: 0,
             blank_scope: self.blank_scope.clone(),
-            prefixes: &self.prefixes,
-            namespaces: &mut self.namespaces,
+            prefixes: &mut self.prefixes,
         };
         let mut declared = None;
         let next = match (&self.stage, event) {
@@ -163,7 +159,7 @@ impl<W: AsyncWrite + Unpin> FunctionalWriter<W> {
                 output.append(":=")?;
                 output.full_iri(namespace)?;
                 output.append(")\n")?;
-                let label = self
+                let label = output
                     .prefixes
                     .admit(name)
                     .map_err(|rejection| match rejection {
@@ -221,7 +217,6 @@ impl<W: AsyncWrite + Unpin> FunctionalWriter<W> {
         self.buffer = output.bytes;
         if let Some((label, namespace)) = declared {
             self.prefixes.bind(label, namespace);
-            self.namespaces.clear();
         }
         self.stage = next;
         self.stopped = false;
@@ -277,8 +272,7 @@ struct Encoder<'a> {
     structure: StructureLimits,
     reserved: usize,
     blank_scope: Option<Iri<String>>,
-    prefixes: &'a PrefixTable,
-    namespaces: &'a mut NamespaceCache,
+    prefixes: &'a mut WritePrefixes,
 }
 
 impl Encoder<'_> {
@@ -291,22 +285,18 @@ impl Encoder<'_> {
     }
 
     fn iri(&mut self, iri: &Iri<String>) -> Result<(), WriteError> {
-        let iri = iri.as_str();
-        if let Some(namespace) = self.namespaces.hit(iri) {
-            let name = self.namespaces.name(iri, namespace);
-            let room = self.limit - self.reserved - self.bytes.len();
-            if name.prefix.len() + 1 + name.local.len() > room {
-                return Err(WriteError::EventLimit { limit: self.limit });
-            }
-            self.bytes.extend_from_slice(name.prefix.as_bytes());
-            self.bytes.push(b':');
-            self.bytes.extend_from_slice(name.local.as_bytes());
-            return Ok(());
+        self.placed_iri(iri, IriPlace::Object)
+    }
+
+    fn placed_iri(&mut self, iri: &Iri<String>, place: IriPlace) -> Result<(), WriteError> {
+        let Some(name) = self.prefixes.name(iri.as_str(), place) else {
+            return self.full_iri(iri);
+        };
+        if name.len() > self.limit - self.reserved - self.bytes.len() {
+            return Err(WriteError::EventLimit { limit: self.limit });
         }
-        let abbreviation = self.prefixes.abbreviate(iri);
-        self.namespaces.learn(self.prefixes, iri, &abbreviation);
-        let term = abbreviation.render(PrefixTable::SYNTAX);
-        self.append(&term)
+        name.append_to(&mut self.bytes);
+        Ok(())
     }
 
     fn full_iri(&mut self, iri: &Iri<String>) -> Result<(), WriteError> {
@@ -360,8 +350,7 @@ impl Encoder<'_> {
             structure: self.structure,
             reserved: self.bytes.len(),
             blank_scope: self.blank_scope.take(),
-            prefixes: self.prefixes,
-            namespaces: &mut *self.namespaces,
+            prefixes: &mut *self.prefixes,
         };
         let mut nodes = 0;
         for annotation in axiom.annotations().as_slice() {
@@ -388,7 +377,7 @@ impl Encoder<'_> {
             self.annotation(nested, depth + 1, nodes)?;
             self.append(" ")?;
         }
-        self.iri(annotation.property())?;
+        self.placed_iri(annotation.property(), IriPlace::Predicate)?;
         self.append(" ")?;
         self.annotation_value(annotation.value())?;
         self.append(")")
@@ -484,7 +473,7 @@ impl Encoder<'_> {
                 property, domain, ..
             } => {
                 self.append("DataPropertyDomain(")?;
-                self.iri(property)?;
+                self.placed_iri(property, IriPlace::Predicate)?;
                 self.append(" ")?;
                 self.class_expression(domain)?;
                 self.append(")\n")
@@ -535,7 +524,7 @@ impl Encoder<'_> {
             } => {
                 self.append(axiom.kind().functional_syntax_production())?;
                 self.append("(")?;
-                self.iri(property)?;
+                self.placed_iri(property, IriPlace::Predicate)?;
                 self.append(" ")?;
                 self.individual(source)?;
                 self.append(" ")?;
@@ -568,7 +557,7 @@ impl Encoder<'_> {
                 ..
             } => {
                 self.append("AnnotationAssertion(")?;
-                self.iri(property)?;
+                self.placed_iri(property, IriPlace::Predicate)?;
                 self.append(" ")?;
                 match subject {
                     AnnotationSubject::Iri(iri) => self.iri(iri)?,
@@ -656,7 +645,7 @@ impl Encoder<'_> {
 
     fn object_property(&mut self, property: &ObjectPropertyExpression) -> Result<(), WriteError> {
         match property {
-            ObjectPropertyExpression::Named(iri) => self.iri(iri),
+            ObjectPropertyExpression::Named(iri) => self.placed_iri(iri, IriPlace::Predicate),
             ObjectPropertyExpression::InverseOf(iri) => {
                 self.append("ObjectInverseOf(")?;
                 self.iri(iri)?;
@@ -680,7 +669,7 @@ impl Encoder<'_> {
                     != "http://www.w3.org/2001/XMLSchema#string" =>
             {
                 self.append("^^")?;
-                self.iri(value.metadata().datatype())?;
+                self.placed_iri(value.metadata().datatype(), IriPlace::Datatype)?;
             }
             rdf_structural_model::LiteralFacets::None => {}
             rdf_structural_model::LiteralFacets::Language(tag) => {
@@ -743,7 +732,7 @@ impl Encoder<'_> {
                 restrictions,
             } => {
                 self.append("DatatypeRestriction(")?;
-                self.iri(datatype)?;
+                self.placed_iri(datatype, IriPlace::Datatype)?;
                 for restriction in restrictions.as_slice() {
                     self.reserve_node(nodes, "data range structure limit")?;
                     self.append(" ")?;
@@ -874,13 +863,13 @@ impl Encoder<'_> {
             | ClassExpression::DataAllValuesFrom { properties, range } => {
                 for property in properties.as_slice() {
                     self.reserve_node(nodes, "class expression structure limit")?;
-                    self.iri(property)?;
+                    self.placed_iri(property, IriPlace::Predicate)?;
                     self.append(" ")?;
                 }
                 self.data_range(range, depth + 1, nodes)?;
             }
             ClassExpression::DataHasValue { property, value } => {
-                self.iri(property)?;
+                self.placed_iri(property, IriPlace::Predicate)?;
                 self.append(" ")?;
                 self.literal(value)?;
             }
@@ -901,7 +890,7 @@ impl Encoder<'_> {
             } => {
                 self.append(cardinality.as_str())?;
                 self.append(" ")?;
-                self.iri(property)?;
+                self.placed_iri(property, IriPlace::Predicate)?;
                 if !matches!(range.as_data_range(), DataRange::Datatype(iri) if iri.as_str() == BuiltInEntity::Literal.as_str())
                 {
                     self.append(" ")?;

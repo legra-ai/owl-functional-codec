@@ -15,12 +15,12 @@ mod end_scan;
 mod event_budget;
 mod lexeme;
 mod lexer;
-mod namespace_cache;
 mod prefixes;
 mod read_ahead;
 mod read_error;
 mod structure_limits;
 mod word;
+mod write_prefixes;
 mod writer;
 
 pub use buffers::ReaderBuffers;
