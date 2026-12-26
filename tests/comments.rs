@@ -243,3 +243,9 @@ async fn taking_comments_makes_room_for_others() {
     }
     assert_eq!(seen, 1000);
 }
+
+#[tokio::test]
+async fn a_byte_order_mark_is_no_part_of_a_comment() {
+    let seen = placed("\u{feff}# a\nPrefix(:=<urn:e:>)\nOntology()").await;
+    assert_eq!(seen, [(CommentPlace::Start, " a".to_owned(), false)]);
+}
