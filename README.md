@@ -205,6 +205,9 @@ A comment ends with its line in this syntax, so one of several lines becomes as
 many comments, and only one of a single line has room beside an event. The
 others go above it.
 
+`write_empty_line` sets apart groups of axioms. It writes nothing where an empty
+line is already, so a program can ask for one before every group.
+
 ## Untrusted input
 
 The reader can be handed a document from an unknown sender. Every such

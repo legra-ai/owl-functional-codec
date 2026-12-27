@@ -16,6 +16,8 @@ use crate::{
 
 mod comments;
 
+use comments::Space;
+
 /// Limits on one UTF-8 event and the prefix names retained before the header.
 #[derive(Clone, Copy, Debug)]
 pub struct WriteLimits {
@@ -96,8 +98,8 @@ pub struct FunctionalWriter<W> {
     /// One event's encoding, reused so each event does not regrow a buffer.
     buffer: Vec<u8>,
     blank_scope: Option<Iri<String>>,
-    /// Comments of the document came last, without an empty line after them.
-    needs_space: bool,
+    /// What was written last.
+    space: Space,
     stopped: bool,
 }
 
@@ -111,7 +113,7 @@ impl<W: AsyncWrite + Unpin> FunctionalWriter<W> {
             prefixes: WritePrefixes::new(limits.prefixes),
             buffer: Vec::new(),
             blank_scope: None,
-            needs_space: false,
+            space: Space::Empty,
             stopped: false,
         }
     }
@@ -173,7 +175,7 @@ impl<W: AsyncWrite + Unpin> FunctionalWriter<W> {
             blank_scope: self.blank_scope.clone(),
             prefixes: &mut self.prefixes,
         };
-        let needs_space = self.needs_space && matches!(event, Event::Ontology(_));
+        let needs_space = self.space == Space::Missing && matches!(event, Event::Ontology(_));
         if needs_space || !comments.is_empty() {
             output.comments_above(comments, needs_space)?;
         }
@@ -240,13 +242,14 @@ impl<W: AsyncWrite + Unpin> FunctionalWriter<W> {
         if next == Stage::Done {
             self.sink.flush().await.map_err(WriteError::Io)?;
         }
+        let space = Space::after(&output.bytes);
         self.blank_scope = output.blank_scope;
         self.buffer = output.bytes;
         if let Some((label, namespace)) = declared {
             self.prefixes.bind(label, namespace);
         }
         self.stage = next;
-        self.needs_space = false;
+        self.space = space;
         self.stopped = false;
         Ok(())
     }

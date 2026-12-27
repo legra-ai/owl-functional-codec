@@ -237,3 +237,33 @@ async fn a_refused_event_leaves_no_comment() {
         .unwrap();
     assert_eq!(writer.into_inner(), b"#1234\nOntology(\n");
 }
+
+#[tokio::test]
+async fn an_empty_line_is_written_once() {
+    let document =
+        Document::read("Ontology(Declaration(Class(<urn:A>)) Declaration(Class(<urn:B>)))").await;
+    let mut writer = writer(1 << 10);
+    // The document starts here.
+    writer.write_empty_line().await.unwrap();
+    writer.write_comments(&[comment("a", false)]).await.unwrap();
+    writer.write_empty_line().await.unwrap();
+    let detached = [comment("b", true)];
+    for event in &document.events {
+        let comments = EventComments {
+            above: &[],
+            beside: &detached[..usize::from(matches!(event, Event::Ontology(_)))],
+        };
+        writer.write_commented(event, comments).await.unwrap();
+        writer.write_empty_line().await.unwrap();
+        writer.write_empty_line().await.unwrap();
+    }
+    writer.write_comments(&detached).await.unwrap();
+    writer.write_empty_line().await.unwrap();
+    let text = String::from_utf8(writer.into_inner()).unwrap();
+    assert_eq!(
+        text,
+        "#a\n\nOntology( #b\n\nDeclaration(Class(<urn:A>))\n\nDeclaration(Class(<urn:B>))\n\n)\n\n#b\n\n"
+    );
+    let again = Document::read(&text).await;
+    assert_eq!(again.events, document.events);
+}

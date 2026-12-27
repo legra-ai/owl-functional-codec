@@ -6,6 +6,38 @@ use tokio::io::{AsyncWrite, AsyncWriteExt};
 use super::{Encoder, FunctionalWriter, WriteError};
 use crate::Stage;
 
+/// What the document has before the next event, as far as empty lines matter.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Space {
+    /// An event.
+    Any,
+    /// An empty line, or nothing: the document starts here.
+    Empty,
+    /// Comments of the document, without an empty line after them. A header
+    /// needs one, or they would be above it.
+    Missing,
+}
+
+impl Space {
+    /// The space after an event, of which `bytes` are written last.
+    pub(super) fn after(bytes: &[u8]) -> Self {
+        if bytes.ends_with(b"\n\n") {
+            Self::Empty
+        } else {
+            Self::Any
+        }
+    }
+
+    /// The space after comments of the document, the last of them `last`.
+    pub(super) const fn after_comments(last: &Comment) -> Self {
+        if last.is_detached() {
+            Self::Empty
+        } else {
+            Self::Missing
+        }
+    }
+}
+
 impl<W: AsyncWrite + Unpin> FunctionalWriter<W> {
     /// Write comments that belong to no event, each on lines of its own:
     /// those of the document before its first event or after
@@ -35,7 +67,29 @@ impl<W: AsyncWrite + Unpin> FunctionalWriter<W> {
         if self.stage == Stage::Done {
             self.sink.flush().await.map_err(WriteError::Io)?;
         }
-        self.needs_space = !last.is_detached();
+        self.space = Space::after_comments(last);
+        self.stopped = false;
+        Ok(())
+    }
+
+    /// Write an empty line, to set apart groups of axioms for example. Nothing
+    /// is written if there is one already, or at the start of the document.
+    ///
+    /// A comment that comes last before it reads back as
+    /// [detached](Comment::is_detached).
+    pub async fn write_empty_line(&mut self) -> Result<(), WriteError> {
+        if self.stopped {
+            return Err(WriteError::Stopped);
+        }
+        if self.space == Space::Empty {
+            return Ok(());
+        }
+        self.stopped = true;
+        self.sink.write_all(b"\n").await.map_err(WriteError::Io)?;
+        if self.stage == Stage::Done {
+            self.sink.flush().await.map_err(WriteError::Io)?;
+        }
+        self.space = Space::Empty;
         self.stopped = false;
         Ok(())
     }
