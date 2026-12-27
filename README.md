@@ -208,6 +208,81 @@ others go above it.
 `write_empty_line` sets apart groups of axioms. It writes nothing where an empty
 line is already, so a program can ask for one before every group.
 
+## Long axioms
+
+The writer puts each axiom on one line. `FunctionalWriter::with_line_width` opens
+an axiom, or an annotation of the ontology, that is longer than so many
+characters. The rules are fixed, and made so that a small change in an axiom
+changes few lines:
+
+1. What fits on one line stays on one line. The limit counts characters, not
+   bytes, and the indentation too. A comment beside the axiom does not count.
+2. Otherwise the name and its bracket end the line, each part has a line of its
+   own, indented by four spaces, and so has the closing bracket.
+3. The same goes for each part. Whether it fits depends only on its own text and
+   its indentation, not on its neighbours.
+4. Some things stay together, even on a line that is too long: a name, a number,
+   a literal, an inverse property, a declaration; the number and the first
+   property of a restriction, on its opening line; the property, subject and
+   value of an assertion or annotation; a facet and its value.
+5. A text is never changed. If it has a line break, what it stands in does not
+   fit.
+
+A nested axiom with a limit of 120 characters. Another operand adds one line, wherever
+it goes:
+
+```text
+SubClassOf(
+    ex:Teapot
+    ObjectIntersectionOf(
+        ex:Pot
+        ObjectSomeValuesFrom(ex:hasPart
+            ObjectIntersectionOf(
+                ex:Spout
+                ObjectSomeValuesFrom(ex:madeOf ex:Clay)
+                ObjectSomeValuesFrom(ex:connectedTo ex:TeapotBody)
+            )
+        )
+        ObjectExactCardinality(1 ex:hasPart ex:Lid)
+    )
+)
+```
+
+The last part of this one fits, so it stays whole:
+
+```text
+EquivalentClasses(
+    ex:TeaDrinker
+    ex:PersonWhoDrinksTea
+    ObjectIntersectionOf(ex:Person ObjectSomeValuesFrom(ex:drinks ObjectUnionOf(ex:BlackTea ex:GreenTea ex:WhiteTea)))
+)
+```
+
+Annotations come on lines of their own:
+
+```text
+SubClassOf(
+    Annotation(rdfs:comment "Agreed with the shop on 3 March.")
+    Annotation(dcterms:source <https://example.com/shop/rules>)
+    ex:Teapot
+    ObjectSomeValuesFrom(ex:hasPart ex:Lid)
+)
+```
+
+A long text is not divided, so opening the first of these would not help:
+
+```text
+AnnotationAssertion(skos:definition ex:Teapot "A pot with a spout, a lid and a handle, in which tea is brewed and from which it is poured into cups."@en)
+AnnotationAssertion(
+    Annotation(dcterms:source <https://example.com/shop/glossary>)
+    skos:definition ex:Teapot "A pot with a spout, a lid and a handle, in which tea is brewed and from which it is poured into cups."@en
+)
+```
+
+An opened axiom reads back as the same axiom, and writing that again gives the
+same text. The added line breaks and spaces count for
+`WriteLimits::event_bytes`.
+
 ## Untrusted input
 
 The reader can be handed a document from an unknown sender. Every such
