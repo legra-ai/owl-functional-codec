@@ -15,8 +15,10 @@ use crate::{
 };
 
 mod comments;
+mod layout;
 
 use comments::Space;
+use layout::{Layout, Room};
 
 /// Limits on one UTF-8 event and the prefix names retained before the header.
 #[derive(Clone, Copy, Debug)]
@@ -100,6 +102,8 @@ pub struct FunctionalWriter<W> {
     blank_scope: Option<Iri<String>>,
     /// What was written last.
     space: Space,
+    /// Opens axioms that are too long, if asked for.
+    layout: Option<Layout>,
     stopped: bool,
 }
 
@@ -114,6 +118,7 @@ impl<W: AsyncWrite + Unpin> FunctionalWriter<W> {
             buffer: Vec::new(),
             blank_scope: None,
             space: Space::Empty,
+            layout: None,
             stopped: false,
         }
     }
@@ -138,6 +143,20 @@ impl<W: AsyncWrite + Unpin> FunctionalWriter<W> {
     #[must_use]
     pub fn with_property_chain_limit(mut self, limit: NonZeroUsize) -> Self {
         self.structure = self.structure.with_chain_members(limit);
+        self
+    }
+
+    /// Open an axiom or annotation that is longer than `characters` over
+    /// several lines, indented by four spaces. Without this, each is one line.
+    ///
+    /// The indentation counts, and a comment beside the axiom does not. Some
+    /// things are never divided, such as a literal, so a line can still be
+    /// longer. The README has the rules. The spaces count for
+    /// [`WriteLimits::event_bytes`], and the opened text is held beside the
+    /// one that it is made of, so an event can take that twice.
+    #[must_use]
+    pub fn with_line_width(mut self, characters: NonZeroUsize) -> Self {
+        self.layout = Some(Layout::new(characters.get()));
         self
     }
 
@@ -179,6 +198,7 @@ impl<W: AsyncWrite + Unpin> FunctionalWriter<W> {
         if needs_space || !comments.is_empty() {
             output.comments_above(comments, needs_space)?;
         }
+        let start = output.bytes.len();
         let mut declared = None;
         let next = match (&self.stage, event) {
             (Stage::Prefixes, Event::Prefix { name, namespace }) => {
@@ -233,6 +253,13 @@ impl<W: AsyncWrite + Unpin> FunctionalWriter<W> {
             }
             _ => return Err(WriteError::Order),
         };
+        if let Some(layout) = &mut self.layout
+            && matches!(event, Event::OntologyAnnotation(_) | Event::Axiom(_))
+        {
+            let limit = output.limit;
+            let bytes = limit - start;
+            layout.apply(&mut output.bytes, start, &Room { bytes, limit })?;
+        }
         output.comment_beside(comments)?;
         self.stopped = true;
         self.sink
