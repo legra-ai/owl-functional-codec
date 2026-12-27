@@ -221,19 +221,20 @@ impl<W: AsyncWrite + Unpin> FunctionalWriter<W> {
             }
             (Stage::Prefixes, Event::Ontology(id)) => {
                 output.append("Ontology(")?;
+                // An address stays whole, as in the files of other tools.
                 if let Some(iri) = id.ontology_iri() {
-                    output.iri(iri)?;
+                    output.full_iri(iri)?;
                 }
                 if let Some(version) = id.version_iri() {
                     output.append(" ")?;
-                    output.iri(version)?;
+                    output.full_iri(version)?;
                 }
                 output.append("\n")?;
                 Stage::Imports
             }
             (Stage::Imports, Event::Import(iri)) => {
                 output.append("Import(")?;
-                output.iri(iri)?;
+                output.full_iri(iri)?;
                 output.append(")\n")?;
                 Stage::Imports
             }

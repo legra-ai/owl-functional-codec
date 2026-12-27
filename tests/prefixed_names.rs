@@ -62,9 +62,49 @@ async fn writer_abbreviates_with_the_longest_declared_namespace_and_round_trips(
     assert_eq!(
         text,
         "Prefix(ex:=<http://example.org/>)\nPrefix(voc:=<http://example.org/vocab#>)\n\
-         Ontology(ex:onto\nSubClassOf(voc:Cat ex:Animal)\n)\n"
+         Ontology(<http://example.org/onto>\nSubClassOf(voc:Cat ex:Animal)\n)\n"
     );
     assert_eq!(read(&text).await.unwrap(), events);
+}
+
+/// The addresses of the ontology and its imports are names of documents, not
+/// of what the ontology is about.
+#[tokio::test]
+async fn writer_keeps_addresses_whole() {
+    let id = OntologyId::versioned(iri("urn:e:o"), iri("urn:e:v"));
+    let events = vec![
+        prefix("e", "urn:e:"),
+        Event::Ontology(id),
+        Event::Import(iri("urn:e:i")),
+        sub_class("urn:e:A", "urn:e:B"),
+        Event::End,
+    ];
+    let text = write(&events).await;
+    assert_eq!(
+        text,
+        "Prefix(e:=<urn:e:>)\nOntology(<urn:e:o> <urn:e:v>\nImport(<urn:e:i>)\n\
+         SubClassOf(e:A e:B)\n)\n"
+    );
+    assert_eq!(read(&text).await.unwrap(), events);
+}
+
+/// A prefix that fits only the addresses gives no name to anything. The writer
+/// does not judge that: it declares what it is given, and nothing more.
+#[tokio::test]
+async fn a_prefix_for_addresses_alone_is_used_nowhere() {
+    let id = OntologyId::versioned(iri("urn:address:o"), iri("urn:address:v"));
+    let rest = [
+        Event::Ontology(id),
+        Event::Import(iri("urn:address:i")),
+        sub_class("urn:e:A", "urn:e:B"),
+        Event::End,
+    ];
+    let without = write(&rest).await;
+    let mut events = vec![prefix("address", "urn:address:")];
+    events.extend(rest);
+    let with = write(&events).await;
+    let declaration = "Prefix(address:=<urn:address:>)\n";
+    assert_eq!(with, format!("{declaration}{without}"));
 }
 
 #[tokio::test]
