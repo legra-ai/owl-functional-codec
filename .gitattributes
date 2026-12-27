@@ -1,0 +1,2 @@
+# Tests compare bytes and positions: check the files out as they are.
+tests/** -text
