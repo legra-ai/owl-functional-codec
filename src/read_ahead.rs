@@ -6,7 +6,7 @@ use rdf_structural_model::DocumentPosition;
 use rdf_winnow::ByteOrderMark;
 use tokio::io::{AsyncRead, AsyncReadExt};
 
-use crate::budget::MemoryPlan;
+use crate::{budget::MemoryPlan, buffered_token::BufferedToken};
 
 /// Where a token starts.
 #[derive(Clone, Copy)]
@@ -34,6 +34,8 @@ pub(crate) struct ReadAhead<R> {
     /// The place of the last comment in the buffer, or `front`, from which
     /// the next one is counted.
     counted: (usize, DocumentPosition),
+    /// The same for the last production whose place was asked for.
+    counted_statement: (usize, DocumentPosition),
     /// Where the last token starts.
     token: TokenStart,
     /// Where the production being read starts.
@@ -56,6 +58,7 @@ impl<R> ReadAhead<R> {
             begun: false,
             front: DocumentPosition::START,
             counted: (0, DocumentPosition::START),
+            counted_statement: (0, DocumentPosition::START),
             token: TokenStart::Buffered(0),
             statement: TokenStart::Buffered(0),
             capacity: plan.first_input(),
@@ -115,6 +118,29 @@ impl<R> ReadAhead<R> {
         self.statement = self.token;
     }
 
+    /// Record that a production starts at the first byte of the buffer that
+    /// is not whitespace.
+    #[inline]
+    pub(crate) fn mark_buffered_statement(&mut self) {
+        let skipped = BufferedToken::leading_space(self.buffer());
+        self.statement = TokenStart::Buffered(self.start + skipped);
+    }
+
+    /// The document position of the production that was marked last. Calls
+    /// follow the order of the document, so its bytes are counted once for all
+    /// of them.
+    pub(crate) fn statement_position(&mut self) -> DocumentPosition {
+        match self.statement {
+            TokenStart::Buffered(index) => {
+                let (from, position) = self.counted_statement;
+                let position = position.after(&self.bytes[from..index]);
+                self.counted_statement = (index, position);
+                position
+            }
+            TokenStart::Passed(position) => position,
+        }
+    }
+
     pub(crate) fn return_to_statement(&mut self) {
         self.token = self.statement;
     }
@@ -133,6 +159,7 @@ impl<R> ReadAhead<R> {
         self.statement = TokenStart::Passed(self.position(self.statement));
         self.front = self.front.after(&self.bytes);
         self.counted = (0, self.front);
+        self.counted_statement = (0, self.front);
         self.bytes.clear();
         self.start = 0;
         // A larger buffer left by an earlier document is used in full,

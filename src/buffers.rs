@@ -81,6 +81,7 @@ impl<R: AsyncRead + Unpin + Send> FunctionalReader<R> {
             stage: Stage::Prefixes,
             stopped: false,
             failed_at: None,
+            has_event: false,
         }
     }
 

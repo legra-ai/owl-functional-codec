@@ -299,6 +299,7 @@ impl<R: AsyncRead + Unpin + Send> FunctionalReader<R> {
         let parsed = cursor.class_axiom(&mut frames);
         self.class_frames = frames;
         let axiom = parsed?;
+        self.lexer.mark_buffered_statement();
         self.lexer.consume(axiom.consumed);
         self.stage = Stage::Axioms;
         Some(Event::Axiom(axiom.value))

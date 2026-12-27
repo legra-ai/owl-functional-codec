@@ -128,6 +128,17 @@ impl<R: AsyncRead + Unpin + Send> Lexer<R> {
         self.source.mark_statement();
     }
 
+    /// Remember the next token as such a start. It is in the buffer.
+    #[inline]
+    pub(super) fn mark_buffered_statement(&mut self) {
+        self.source.mark_buffered_statement();
+    }
+
+    /// Where the production starts that was remembered last.
+    pub(super) fn statement_position(&mut self) -> DocumentPosition {
+        self.source.statement_position()
+    }
+
     /// Let [`Self::token_position`] be the token remembered by
     /// [`Self::mark_statement`].
     pub(super) fn return_to_statement(&mut self) {
