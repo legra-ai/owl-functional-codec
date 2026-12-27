@@ -1,6 +1,7 @@
-use std::{future::Future, pin::Pin};
+use std::{future::Future, ops::Range, pin::Pin};
 
 use iri_rfc3987::Iri;
+use owl_structural_model::CommentTrack;
 use rdf_structural_model::DocumentPosition;
 use rdf_winnow::Input;
 use tokio::io::AsyncRead;
@@ -12,7 +13,6 @@ use crate::{
     budget::MemoryPlan,
     buffered_token::BufferedToken,
     buffers::ReaderBuffers,
-    comment_track::CommentTrack,
     end_scan::EndScan,
     lexeme::{LexFailure, Lexeme},
     read_ahead::ReadAhead,
@@ -79,6 +79,13 @@ pub(super) struct Lexer<R> {
     comments: CommentTrack,
 }
 
+/// The bytes of a comment, its `#` included.
+enum Spelled<'a> {
+    /// In the read-ahead buffer.
+    Buffered(Range<usize>),
+    Spilled(&'a [u8]),
+}
+
 impl<R: AsyncRead + Unpin + Send> Lexer<R> {
     /// Reads `source` in the allocations of `buffer` and `spill`.
     pub(super) fn new(source: R, buffer: Vec<u8>, spill: Vec<u8>, limit: usize) -> Self {
@@ -127,6 +134,24 @@ impl<R: AsyncRead + Unpin + Send> Lexer<R> {
         self.source.return_to_statement();
     }
 
+    /// Tell `comments` of a lexed one. Its text and position take time to
+    /// find, and only the first position counts when none is kept.
+    fn pass_comment(comments: &mut CommentTrack, source: &mut ReadAhead<R>, spelled: Spelled<'_>) {
+        if !comments.is_capturing()
+            && let Some(first) = comments.seen().first()
+        {
+            comments.comment("", first);
+            return;
+        }
+        let position = source.comment_position();
+        let spelled = match spelled {
+            Spelled::Buffered(range) => &source.buffer()[range],
+            Spelled::Spilled(spelled) => spelled,
+        };
+        let text = str::from_utf8(&spelled[1..]).expect("a comment is lexed as UTF-8");
+        comments.comment(text, position);
+    }
+
     /// Skip whitespace a buffered chunk at a time; whether a byte follows.
     async fn skip_whitespace(&mut self) -> Result<bool, ReadError> {
         loop {
@@ -155,8 +180,10 @@ impl<R: AsyncRead + Unpin + Send> Lexer<R> {
                     skipped,
                     consumed,
                 } => {
-                    self.comments.space(&buffer[..skipped]);
-                    self.comments.token();
+                    if self.comments.is_capturing() {
+                        self.comments.space(&buffer[..skipped]);
+                        self.comments.token();
+                    }
                     self.source.mark_token(skipped);
                     self.source.consume(consumed);
                     return Some(token);
@@ -164,11 +191,10 @@ impl<R: AsyncRead + Unpin + Send> Lexer<R> {
                 BufferedToken::Comment { skipped, consumed } => {
                     self.comments.space(&buffer[..skipped]);
                     self.source.mark_token(skipped);
-                    let position = self.source.comment_position();
-                    let text = &self.source.buffer()[skipped..consumed];
-                    self.comments.comment(text, position);
+                    let spelled = Spelled::Buffered(skipped..consumed);
+                    Self::pass_comment(&mut self.comments, &mut self.source, spelled);
                     self.source.consume(consumed);
-                    if self.comments.check().is_err() {
+                    if self.comments.exceeded().is_some() {
                         return None;
                     }
                 }
@@ -207,9 +233,11 @@ impl<R: AsyncRead + Unpin + Send> Lexer<R> {
         let buffer = self.source.buffer();
         let skipped = BufferedToken::leading_space(buffer);
         let found = buffer.get(skipped) == Some(&byte);
-        self.comments.space(&buffer[..skipped]);
-        if found {
-            self.comments.token();
+        if self.comments.is_capturing() {
+            self.comments.space(&buffer[..skipped]);
+            if found {
+                self.comments.token();
+            }
         }
         self.source.mark_token(skipped);
         self.source.consume(skipped + usize::from(found));
@@ -230,7 +258,10 @@ impl<R: AsyncRead + Unpin + Send> Lexer<R> {
             if let Some(token) = self.buffered() {
                 return Ok(Some(token));
             }
-            self.comments.check()?;
+            if let Some(limit) = self.comments.exceeded() {
+                let limit = limit.get();
+                return Err(ReadError::CommentLimit { limit });
+            }
             let more = self.skip_whitespace().await?;
             self.source.mark_token(0);
             if !more {
@@ -261,9 +292,8 @@ impl<R: AsyncRead + Unpin + Send> Lexer<R> {
             Err(failure) => return Err(failure.into_error()),
             Ok((token, used)) => {
                 if token.is_none() {
-                    let position = self.source.comment_position();
-                    let text = &self.source.buffer()[..used];
-                    self.comments.comment(text, position);
+                    let spelled = Spelled::Buffered(0..used);
+                    Self::pass_comment(&mut self.comments, &mut self.source, spelled);
                 }
                 self.source.consume(used);
                 return Ok(token);
@@ -292,8 +322,8 @@ impl<R: AsyncRead + Unpin + Send> Lexer<R> {
                 Err(failure) => return Err(failure.into_error()),
                 Ok((token, used)) => {
                     if token.is_none() {
-                        let position = self.source.comment_position();
-                        self.comments.comment(&self.spill[..used], position);
+                        let spelled = Spelled::Spilled(&self.spill[..used]);
+                        Self::pass_comment(&mut self.comments, &mut self.source, spelled);
                     }
                     self.source.consume(used - held);
                     return Ok(token);

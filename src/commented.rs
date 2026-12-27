@@ -4,7 +4,7 @@ use std::num::NonZeroUsize;
 
 use tokio::io::AsyncRead;
 
-use crate::{Comment, CommentPlace, Comments, FunctionalReader};
+use crate::{Comment, CommentPlace, FunctionalReader, Occurrences};
 
 impl<R: AsyncRead + Unpin + Send> FunctionalReader<R> {
     /// Keep the comments, for [`Self::take_comments`]. Set this before
@@ -13,7 +13,7 @@ impl<R: AsyncRead + Unpin + Send> FunctionalReader<R> {
     /// [`ReadError::CommentLimit`](crate::ReadError::CommentLimit).
     #[must_use]
     pub fn with_comments(mut self, limit: NonZeroUsize) -> Self {
-        self.lexer.comments_mut().capture(limit.get());
+        self.lexer.comments_mut().capture(limit);
         self
     }
 
@@ -35,9 +35,9 @@ impl<R: AsyncRead + Unpin + Send> FunctionalReader<R> {
         self.lexer.comments_mut().take()
     }
 
-    /// The comments that were read so far, kept or not: after
+    /// The number of comments that were read so far, kept or not: after
     /// [`Event::End`](crate::Event::End), all of them.
-    pub const fn comments(&self) -> Comments {
+    pub const fn comments(&self) -> Occurrences {
         self.lexer.comments().seen()
     }
 }
