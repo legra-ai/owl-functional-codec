@@ -119,6 +119,8 @@ pub struct FunctionalReader<R> {
     stage: Stage,
     stopped: bool,
     failed_at: Option<DocumentPosition>,
+    /// Whether an event was returned.
+    has_event: bool,
 }
 
 impl<R: AsyncRead + Unpin + Send> FunctionalReader<R> {
@@ -188,6 +190,17 @@ impl<R: AsyncRead + Unpin + Send> FunctionalReader<R> {
         self.failed_at
     }
 
+    /// Where the last event starts that [`Self::next_event`] returned: the
+    /// byte offset and line of its keyword, or of the closing parenthesis for
+    /// [`Event::End`]. Comments above it come before that.
+    ///
+    /// `None` before the first event, and after reading failed or was
+    /// cancelled. Lines are counted only when this is called, and each part of
+    /// the document once.
+    pub fn event_position(&mut self) -> Option<DocumentPosition> {
+        (self.has_event && !self.stopped).then(|| self.lexer.statement_position())
+    }
+
     /// Read the next event; `None` after [`Event::End`].
     ///
     /// Dropping the future once it was polled and before it is ready stops
@@ -202,6 +215,7 @@ impl<R: AsyncRead + Unpin + Send> FunctionalReader<R> {
         }
         self.event_budget.start_event();
         if let Some(event) = self.buffered_class_axiom() {
+            self.has_event = true;
             self.end_event(&event);
             return Ok(Some(event));
         }
@@ -209,6 +223,7 @@ impl<R: AsyncRead + Unpin + Send> FunctionalReader<R> {
         match self.parse_event().await {
             Ok(event) => {
                 self.stopped = false;
+                self.has_event = true;
                 self.end_event(&event);
                 Ok(Some(event))
             }

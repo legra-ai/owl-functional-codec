@@ -314,7 +314,8 @@ most one token. Time is proportional to the length of the document after
 expansion, also when it arrives a byte at a time.
 
 `FunctionalReader::error_position` returns the byte offset and line at which
-reading failed, whatever the reads of the source were.
+reading failed, whatever the reads of the source were. `event_position` returns
+where the last event starts, for a message about an axiom that could be read.
 
 The futures of `next_event` and `write_event` are `Send` for a source or sink
 that is. Dropping one that was polled and is not ready loses a part of an
