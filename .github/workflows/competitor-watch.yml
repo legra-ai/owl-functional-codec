@@ -1,9 +1,10 @@
 name: Competitor watch
 
-# Weekly: bump the competitor dev-dependencies to their latest releases, run
-# the full comparison benchmark, and fail (opening or updating an issue) when
-# a competitor beats this crate. Never runs per pull request; the bench's
-# smoke run under `cargo test --all-targets` covers PRs.
+# Weekly: run the full comparison benchmark, and fail (opening or updating an
+# issue) when a competitor beats this crate. Dependabot keeps the competitors,
+# which are development dependencies, at their latest releases. Never runs per
+# pull request; the bench's smoke run under `cargo test --all-targets` covers
+# PRs.
 on:
   schedule:
     - cron: '53 5 * * 1'
@@ -20,8 +21,6 @@ concurrency:
 env:
   # Edit per repo.
   BENCH: comparison
-  # snomed-core only builds the SNOMED CT identifiers for snomed-owl's corpus.
-  COMPETITORS: horned-owl horned-pest snomed-owl tree-sitter-owl-fn tree-sitter
   METRIC: both
   RUNS: '5'
 
@@ -41,20 +40,19 @@ jobs:
         with:
           toolchain: 1.99.1
           cache: false
-      - name: Bump competitor dev-dependencies to latest
+      - name: List the measured versions
         run: |
-          for crate in $COMPETITORS; do
-            cargo add --dev "$crate" || { printf 'cannot bump %s\n' "$crate" >&2; exit 1; }
-          done
-          git diff -- Cargo.toml || true  # informational only
+          cargo tree --locked --edges dev --depth 1 --prefix none > versions.txt \
+            || { printf 'cannot list the versions\n' >&2; exit 1; }
+          cat versions.txt
       - name: Build benchmark
         run: |
-          cargo bench --bench "$BENCH" --no-run || { printf 'benchmark build failed\n' >&2; exit 1; }
+          cargo bench --locked --bench "$BENCH" --no-run || { printf 'benchmark build failed\n' >&2; exit 1; }
       - name: Run comparison
         run: |
           mkdir -p results || exit 1
           for run in $(seq 1 "$RUNS"); do
-            BENCH_RESULTS="results/run-$run.tsv" cargo bench --bench "$BENCH" \
+            BENCH_RESULTS="results/run-$run.tsv" cargo bench --locked --bench "$BENCH" \
               || { printf 'benchmark run %s failed\n' "$run" >&2; exit 1; }
           done
       - name: Judge
@@ -62,6 +60,7 @@ jobs:
         run: |
           rc=0
           python3 scripts/competitor_watch.py results/*.tsv --metric "$METRIC" --report report.md || rc=$?
+          { printf '\nMeasured versions:\n\n```\n'; cat versions.txt; printf '```\n'; } >> report.md || exit 1
           cat report.md >> "$GITHUB_STEP_SUMMARY" || true  # summary is cosmetic
           echo "rc=$rc" >> "$GITHUB_OUTPUT" || exit 1
           exit 0
