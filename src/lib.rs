@@ -41,6 +41,7 @@ use owl_structural_model::{
     FacetRestriction, Individual, KeyProperties, ObjectPropertyChain, ObjectPropertyExpression,
     OntologyId, OwlLiteral, SubObjectPropertyExpression, UnaryDataRange, UnorderedPair,
 };
+use rdf_structural_model::RDF_PLAIN_LITERAL;
 use tokio::io::AsyncRead;
 
 use event_budget::EventBudget;
@@ -876,6 +877,9 @@ impl<R: AsyncRead + Unpin + Send> FunctionalReader<R> {
         match self.required("literal suffix or following token").await? {
             Token::Datatype => {
                 let datatype = self.required_iri().await?;
+                if datatype.as_str() == RDF_PLAIN_LITERAL {
+                    return Ok(OwlLiteral::from_plain_literal(value));
+                }
                 OwlLiteral::typed(value, datatype)
                     .map_err(|_| ReadError::Syntax("typed literal metadata"))
             }
