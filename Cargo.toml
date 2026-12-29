@@ -22,7 +22,7 @@ all-features = true
 iri-namespace = "0.2.48"
 iri-rfc3987 = "0.3.23"
 memory-budget = { version = "0.1.35", default-features = false }
-owl-structural-model = "2.3.53"
+owl-structural-model = "2.3.54"
 rdf-structural-model = "0.7.37"
 rdf-winnow = "0.1.7"
 tokio = { version = "1", features = ["io-util"] }
