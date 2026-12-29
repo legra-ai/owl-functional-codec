@@ -395,6 +395,7 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 name = "owl-functional-codec"
 version = "0.0.25"
 dependencies = [
+ "futures-core",
  "horned-owl",
  "horned-pest",
  "iri-namespace",
@@ -413,9 +414,9 @@ dependencies = [
 
 [[package]]
 name = "owl-structural-model"
-version = "2.3.49"
+version = "2.3.53"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cd844a1272d09357b83ef0dc3f415d12949d35dac3a05684cc2a44e579dbd75d"
+checksum = "e1f06de3b3a83d128abb3d33ba98b63ffe63627e88fa535f6cc0cfed18a05262"
 dependencies = [
  "futures-core",
  "iri-rfc3987",
@@ -423,6 +424,7 @@ dependencies = [
  "rhusky",
  "serde",
  "thiserror 2.0.24",
+ "tokio",
 ]
 
 [[package]]
@@ -450,7 +452,7 @@ dependencies = [
  "oxiri",
  "oxrdf",
  "ryu-js",
- "thiserror 1.0.69",
+ "thiserror 2.0.24",
 ]
 
 [[package]]
@@ -462,7 +464,7 @@ dependencies = [
  "oxilangtag",
  "oxiri",
  "rand",
- "thiserror 1.0.69",
+ "thiserror 2.0.24",
 ]
 
 [[package]]
@@ -475,7 +477,7 @@ dependencies = [
  "oxrdf",
  "oxrdfxml",
  "oxttl",
- "thiserror 1.0.69",
+ "thiserror 2.0.24",
 ]
 
 [[package]]
@@ -488,7 +490,7 @@ dependencies = [
  "oxiri",
  "oxrdf",
  "quick-xml 0.42.0",
- "thiserror 1.0.69",
+ "thiserror 2.0.24",
 ]
 
 [[package]]
@@ -501,7 +503,7 @@ dependencies = [
  "oxilangtag",
  "oxiri",
  "oxrdf",
- "thiserror 1.0.69",
+ "thiserror 2.0.24",
 ]
 
 [[package]]

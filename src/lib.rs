@@ -11,6 +11,8 @@ mod commented;
 mod data_range_arity;
 mod end_scan;
 mod event_budget;
+#[cfg(feature = "format")]
+mod format;
 mod lexeme;
 mod lexer;
 mod prefixes;
@@ -22,6 +24,8 @@ mod write_prefixes;
 mod writer;
 
 pub use buffers::ReaderBuffers;
+#[cfg(feature = "format")]
+pub use format::FunctionalFormat;
 pub use memory_budget::reader::{MemoryBudget, MemoryBudgetError};
 pub use owl_structural_model::{Comment, CommentPlace, EventComments, EventNumber, Occurrences};
 pub use rdf_structural_model::DocumentPosition;
