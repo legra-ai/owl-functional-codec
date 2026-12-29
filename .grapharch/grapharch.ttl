@@ -1,0 +1,5 @@
+@prefix artgov: <https://ekgf.org/ontology/artifact-governance#> .
+
+# Family "Codecs", described in https://github.com/legra-ai/.github/blob/main/.grapharch/families.ttl
+<https://github.com/legra-ai/owl-functional-codec> a artgov:Repository ;
+    artgov:inFamily <urn:uuid:839e92eb-ba74-4aaa-b291-defb34f9586d> .
