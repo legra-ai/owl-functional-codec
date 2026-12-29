@@ -1,6 +1,8 @@
 //! The codec as a format for a program that takes any.
 #![cfg(feature = "format")]
 
+mod unreliable;
+
 use std::{future::poll_fn, num::NonZeroU64, pin::Pin, sync::Arc};
 
 use futures_core::Stream;
@@ -11,6 +13,7 @@ use owl_structural_model::{
     FormatErrorKind, FormatInput, NoDeclarations, OntologyFormat, OntologyId, OpenedDocument,
     Passes,
 };
+use unreliable::Unreliable;
 
 const SYNTAX: DocumentSyntax = DocumentSyntax::Functional;
 
@@ -153,4 +156,22 @@ async fn a_document_can_be_read_on_another_task() {
         items(opened).await.len()
     });
     assert_eq!(task.await.unwrap(), 4);
+}
+
+/// A connection that breaks after the header is not the fault of the document.
+#[tokio::test]
+async fn a_source_that_fails_halfway_is_not_a_broken_document() {
+    let location = shop();
+    let end = SHOP.find("ClassAssertion").unwrap();
+    let source = Unreliable {
+        text: SHOP[..end].to_owned(),
+        whole: 0,
+    };
+    let opened = FunctionalFormat
+        .open(FormatInput::new(source, &location, SYNTAX), NoDeclarations)
+        .await
+        .unwrap();
+    let items = items(opened).await;
+    let error = items.last().unwrap().as_ref().unwrap_err();
+    assert_eq!(error.kind(), FormatErrorKind::Source, "{error}");
 }

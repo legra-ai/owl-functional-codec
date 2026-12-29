@@ -93,8 +93,8 @@ impl ReadError {
             | Self::AnnotationLimit { .. }
             | Self::EventLimit { .. }
             | Self::CommentLimit { .. } => FormatError::limit(self),
-            Self::Io(_)
-            | Self::Syntax(_)
+            Self::Io(error) => FormatError::read_failed(error),
+            Self::Syntax(_)
             | Self::Unsupported(_)
             | Self::PrefixDeclaration
             | Self::StandardPrefixNamespace { .. }
