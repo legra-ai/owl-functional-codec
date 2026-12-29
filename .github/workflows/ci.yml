@@ -27,7 +27,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: legra-ai/github-actions/.github/actions/prepare-cargo-release@94524141727f9b40df3045611517aad1e752d574
+      - uses: legra-ai/github-actions/.github/actions/prepare-cargo-release@d766fbe7b6181463d01a8b8b30d675e03647319e
         id: release
         with:
           release-bump: patch
@@ -88,7 +88,7 @@ jobs:
           private-key: ${{ secrets.RELEASE_WRITER_APP_KEY }}
           owner: ${{ github.repository_owner }}
           repositories: ${{ github.event.repository.name }}
-      - uses: legra-ai/github-actions/.github/actions/prepare-cargo-release@94524141727f9b40df3045611517aad1e752d574
+      - uses: legra-ai/github-actions/.github/actions/prepare-cargo-release@d766fbe7b6181463d01a8b8b30d675e03647319e
         id: release
         with:
           release-bump: patch
@@ -154,11 +154,11 @@ jobs:
         with:
           toolchain: 1.99.1
           rustflags: -D warnings
-      - uses: legra-ai/github-actions/.github/actions/tag-tested-release@94524141727f9b40df3045611517aad1e752d574
+      - uses: legra-ai/github-actions/.github/actions/tag-tested-release@d766fbe7b6181463d01a8b8b30d675e03647319e
         with:
           version: ${{ needs.prepare.outputs.version }}
           revision: ${{ needs.prepare.outputs.revision }}
-      - uses: legra-ai/github-actions/.github/actions/generate-changelog@94524141727f9b40df3045611517aad1e752d574
+      - uses: legra-ai/github-actions/.github/actions/generate-changelog@d766fbe7b6181463d01a8b8b30d675e03647319e
         with:
           revision: ${{ needs.prepare.outputs.revision }}
           output-file: ${{ runner.temp }}/CHANGELOG_RELEASE.md
@@ -168,7 +168,7 @@ jobs:
           target_commitish: ${{ needs.prepare.outputs.revision }}
           body_path: ${{ runner.temp }}/CHANGELOG_RELEASE.md
           draft: true
-      - uses: legra-ai/github-actions/.github/actions/publish-tested-crate@94524141727f9b40df3045611517aad1e752d574
+      - uses: legra-ai/github-actions/.github/actions/publish-tested-crate@d766fbe7b6181463d01a8b8b30d675e03647319e
         with:
           crate: owl-functional-codec
           version: ${{ needs.prepare.outputs.version }}
