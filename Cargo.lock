@@ -404,7 +404,7 @@ dependencies = [
  "owl-structural-model",
  "rdf-structural-model",
  "rdf-winnow",
- "snomed-core",
+ "snomed-core 0.66.1",
  "snomed-owl",
  "tokio",
  "tree-sitter",
@@ -805,12 +805,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "895c973b0cb63978e1c44fbe92fd24455ab6c1c098cece7f94a9c1987c06b3d9"
 
 [[package]]
-name = "snomed-owl"
-version = "0.66.1"
+name = "snomed-core"
+version = "0.67.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cb3470de8f9cc2606efc4cf4ecf8a6e565f3306bd331ff6fd3a7abad3afc689a"
+checksum = "e91b1881016b4e5770d756eecc063726057def5a5916e3bdedd8a41680bfd869"
+
+[[package]]
+name = "snomed-owl"
+version = "0.67.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1e3a08f020340ea8769954e47baef8c700819201c8d3d0eb8bc82ad0abfa2671"
 dependencies = [
- "snomed-core",
+ "snomed-core 0.67.1",
 ]
 
 [[package]]
