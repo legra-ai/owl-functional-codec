@@ -285,6 +285,20 @@ An opened axiom reads back as the same axiom, and writing that again gives the
 same text. The added line breaks and spaces count for
 `WriteLimits::event_bytes`.
 
+## As a format for any program
+
+A loader or a validator that takes any `OntologyFormat` of `owl-structural-model`
+needs no codec of its own. With the feature `format`, `FunctionalFormat` is that format for
+Functional-Style Syntax:
+
+```toml
+owl-functional-codec = { version = "0.0", features = ["format"] }
+```
+
+It gives the header first and then the annotations and axioms as a stream with
+back-pressure. An error has its line, and the error of this crate as its cause; a
+document that is too large for the limits is an error of the kind `Limit`.
+
 ## Untrusted input
 
 The reader can be handed a document from an unknown sender. Every such
