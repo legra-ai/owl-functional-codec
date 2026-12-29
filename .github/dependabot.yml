@@ -21,6 +21,9 @@ updates:
     allow:
       - dependency-type: all
     groups:
+      snomed:
+        applies-to: version-updates
+        patterns: ['snomed-*']
       compatible:
         update-types: [minor, patch]
         patterns: ['*']
