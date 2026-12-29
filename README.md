@@ -398,6 +398,27 @@ source order and repeated occurrences.
 
 `DataPropertyAssertion` and `NegativeDataPropertyAssertion` support named properties and individuals. Values can be plain strings, typed literals, or language-tagged strings.
 
+Other tools write a literal also with the datatype `rdf:PlainLiteral`, and then its language is in
+the text. The reader gives the literal that it stands for, so that `"tea"@en` is one literal,
+however it was written:
+
+| Written | Literal |
+| --- | --- |
+| `"tea@en"^^rdf:PlainLiteral` | `"tea"@en` |
+| `"tea@"^^rdf:PlainLiteral` | `"tea"` |
+| `"tea"^^rdf:PlainLiteral` | `"tea"` |
+| `"jane.doe@example.com"^^rdf:PlainLiteral` | `"jane.doe@example.com"` |
+
+The writer never writes this datatype for a literal. The datatype itself, such as the range of a
+property, stays. By its
+[specification](https://www.w3.org/TR/rdf-plain-literal/#Definition_of_the_rdf:PlainLiteral_Datatype)
+each text has an `@`, and a language tag or nothing after the last one. So the last two rows are
+not valid. The reader accepts them because programs write them.
+
+`"jane@home"^^rdf:PlainLiteral` is `"jane"@home`, because `home` is a well-formed language tag.
+The OWL API also splits the address, into `jane.doe` in the language `example.com`. This reader does
+not, on purpose: that is no language tag.
+
 `DataPropertyDomain`, `DataPropertyRange`, `FunctionalDataProperty`, and `SubDataPropertyOf` support named operands. Domains use the supported class-expression grammar. DataPropertyRange and DatatypeDefinition support named datatypes and nested DataUnionOf, DataIntersectionOf, and DataComplementOf. `StructureLimits` bounds the levels and nodes of each data range. DataOneOf and DatatypeRestriction share the literal codec, retaining exact lexical forms and facet IRIs. Each enumeration value or facet/literal pair counts as a node.
 
 `EquivalentDataProperties` and `DisjointDataProperties` preserve operand order and repeated occurrences.

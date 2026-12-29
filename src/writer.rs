@@ -7,6 +7,7 @@ use owl_structural_model::{
     ClassExpression, DataRange, EntityKind, EventComments, Individual, ObjectPropertyExpression,
     OwlLiteral, SubObjectPropertyExpression,
 };
+use rdf_structural_model::RDF_PLAIN_LITERAL;
 use rdf_winnow::is_blank_node_label;
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 
@@ -714,6 +715,14 @@ impl Encoder<'_> {
     }
 
     fn literal(&mut self, value: &OwlLiteral) -> Result<(), WriteError> {
+        // OWL 2 §5.7: such a literal should be written in its short form.
+        let plain;
+        let value = if value.metadata().datatype().as_str() == RDF_PLAIN_LITERAL {
+            plain = OwlLiteral::from_plain_literal(value.lexical());
+            &plain
+        } else {
+            value
+        };
         self.append("\"")?;
         for ch in value.lexical().chars() {
             if matches!(ch, '\\' | '"') {
