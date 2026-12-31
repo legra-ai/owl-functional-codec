@@ -801,15 +801,15 @@ checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
 
 [[package]]
 name = "snomed-core"
-version = "0.67.1"
+version = "0.68.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e91b1881016b4e5770d756eecc063726057def5a5916e3bdedd8a41680bfd869"
+checksum = "3550fa29d9a9dc4a44f79f9fc39b8f708f60df062223425a30714675c97467c1"
 
 [[package]]
 name = "snomed-owl"
-version = "0.67.1"
+version = "0.68.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fd52970be650f0d1017ce27f2aa2d805693e7d3d86412d8f296fe593e34aaee7"
+checksum = "f6e0afa26f8eca80325cecfc3825d1e2b270271946b9a2aaf0b26f230bdaaabe"
 dependencies = [
  "snomed-core",
 ]
