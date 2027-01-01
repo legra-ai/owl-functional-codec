@@ -22,13 +22,13 @@ dependencies = [
 
 [[package]]
 name = "async-fs-io"
-version = "0.2.28"
+version = "0.2.29"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6e901a724a9fd2aa266ab483043db8bab67a718e484e0342d6ed281580eb6563"
+checksum = "083dfce37a8493249b7b57c1c7e3f17757f37cb1b9509e81ba40874de2a6746a"
 dependencies = [
  "fs2",
  "tempfile",
- "thiserror 2.0.24",
+ "thiserror 2.0.28",
  "tokio",
  "uuid",
 ]
@@ -287,9 +287,9 @@ dependencies = [
 
 [[package]]
 name = "iri-namespace"
-version = "0.2.53"
+version = "0.2.54"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "12515443a77518fcdf8434acddbbc538aaabda9490350a5e572e26880be9feb3"
+checksum = "be192f6351945ad2fe8afdd597129da8a39a60bce5cf9c2044490539aff618c7"
 dependencies = [
  "borrow-or-share",
  "iri-rfc3987",
@@ -414,9 +414,9 @@ dependencies = [
 
 [[package]]
 name = "owl-structural-model"
-version = "2.3.62"
+version = "2.3.63"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d1d23be182e2fb93ba4c80cebd2789d0469ee72ad5c47606485558968d1876d7"
+checksum = "e4e3544ef516d2e677096b10a8f8da75f0041683357dafe2983cd74e12e68e6a"
 dependencies = [
  "futures-core",
  "hashbrown 0.17.2",
@@ -424,7 +424,7 @@ dependencies = [
  "rdf-structural-model",
  "rhusky",
  "serde",
- "thiserror 2.0.24",
+ "thiserror 2.0.28",
  "tokio",
 ]
 
@@ -645,7 +645,7 @@ dependencies = [
  "iri-rfc3987",
  "rhusky",
  "serde",
- "thiserror 2.0.24",
+ "thiserror 2.0.28",
 ]
 
 [[package]]
@@ -885,11 +885,11 @@ dependencies = [
 
 [[package]]
 name = "thiserror"
-version = "2.0.24"
+version = "2.0.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c21300cb2a837045128c2d4c73955e9e85128ad08d789c1b41c24ee1b116d8d6"
+checksum = "4dc5c747d4823c24c0773989248e657999da4f3e6eba09d54d797c5f3f74dced"
 dependencies = [
- "thiserror-impl 2.0.24",
+ "thiserror-impl 2.0.28",
 ]
 
 [[package]]
@@ -905,20 +905,21 @@ dependencies = [
 
 [[package]]
 name = "thiserror-impl"
-version = "2.0.24"
+version = "2.0.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a34eeede7ab47a68da2c8682932c532f95f05d48040854615b1abea0beb3f2a1"
+checksum = "285a655135c72c8fd80c76908cedb9aeff76faef0b3dc113efee16578a50aa0d"
 dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.12",
+ "unicode-ident",
 ]
 
 [[package]]
 name = "tokio"
-version = "1.55.0"
+version = "1.55.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ecb21a858e7bdbe77dd1bc4a733743458aa1264d26f127ee7de297c57de2af1e"
+checksum = "a24fcb985fb3225094813ef0a31bf46ac93c9cae3c875f0930cf111b55c347ec"
 dependencies = [
  "bytes",
  "pin-project-lite",
